@@ -7,56 +7,47 @@ keywords: ['chdb', 'bun', 'javascript', 'typescript', 'embedded', 'clickhouse', 
 doc_type: 'guide'
 ---
 
-chDB-bun provides experimental FFI (Foreign Function Interface) bindings for chDB, enabling you to run ClickHouse queries directly in your Bun applications with zero external dependencies.
+chDB-bun is an experimental FFI binding. This guide builds source release `v2.0.0` with stable core `v26.11.1`; npm still serves `1.0.4`. The binding has no binary-safe Arrow, result streaming or native parameter API.
 
 ## Installation {#installation}
 
 <Steps>
 <Step title="Install system dependencies" id="install-system-dependencies">
 
-First, install the required system dependencies:
-
-#### Install libchdb {#install-libchdb}
-
-```bash
-curl -sL https://lib.chdb.io | bash
-```
-
-#### Install build tools {#install-build-tools}
-
-You'll need either `gcc` or `clang` installed on your system:
+Install Bun and Clang on macOS or Linux. The build below downloads [stable core v26.11.1](https://github.com/chdb-io/chdb-core/releases/tag/v26.11.1).
 
 </Step>
 <Step title="Install chDB-bun" id="install-chdb-bun">
 
-```bash
-# Install from the GitHub repository
-bun add github:chdb-io/chdb-bun
+Clone the tag and update its downloader's engine pin before building:
 
-# Or clone and build locally
-git clone https://github.com/chdb-io/chdb-bun.git
+```bash
+git clone --branch v2.0.0 --depth 1 https://github.com/chdb-io/chdb-bun.git
 cd chdb-bun
+sed -i.bak 's/^LATEST_RELEASE=.*/LATEST_RELEASE=v26.11.1/' lib/update_libchdb.sh
 bun install
 bun run build
 ```
+
+Run the examples from this directory. A `bun add github:...` alone does not build the native wrapper.
 
 </Step>
 </Steps>
 
 ## Usage {#usage}
 
-chDB-bun supports two query modes: ephemeral queries for one-time operations and persistent sessions for maintaining database state.
+The native wrapper reuses one connection for the active path. Switching paths replaces it; `Session` objects do not own independent connections. `cleanup()` closes it and deletes the data directory.
 
 ### Ephemeral queries {#ephemeral-queries}
 
 For simple, one-off queries that don't require persistent state:
 
 ```typescript
-import { query } from 'chdb-bun';
+import { query } from './index.ts';
 
 // Basic query
 const result = query("SELECT version()", "CSV");
-console.log(result); // "23.10.1.1"
+console.log(result); // Version of the loaded native engine
 
 // Query with different output formats
 const jsonResult = query("SELECT 1 as id, 'Hello' as message", "JSON");
@@ -76,51 +67,48 @@ console.log(systemInfo);
 For complex operations that require maintaining state across queries:
 
 ```typescript
-import { Session } from 'chdb-bun';
+import { Session } from './index.ts';
 
 // Create a session with persistent storage
 const sess = new Session('./chdb-bun-tmp');
 
-try {
-    // Create a database and table
-    sess.query(`
+// Create a database and table
+sess.query(`
         CREATE DATABASE IF NOT EXISTS mydb;
         CREATE TABLE IF NOT EXISTS mydb.users (
             id UInt32,
             name String,
             email String
         ) ENGINE = MergeTree() ORDER BY id
-    `, "CSV");
+`, "CSV");
 
-    // Insert data
-    sess.query(`
+// Insert data
+sess.query(`
         INSERT INTO mydb.users VALUES 
         (1, 'Alice', 'alice@example.com'),
         (2, 'Bob', 'bob@example.com'),
         (3, 'Charlie', 'charlie@example.com')
-    `, "CSV");
+`, "CSV");
 
-    // Query the data
-    const users = sess.query("SELECT * FROM mydb.users ORDER BY id", "JSON");
-    console.log("Users:", users);
+// Query the data
+const users = sess.query("SELECT * FROM mydb.users ORDER BY id", "JSON");
+console.log("Users:", users);
 
-    // Create and use custom functions
-    sess.query("CREATE FUNCTION IF NOT EXISTS hello AS () -> 'Hello chDB'", "CSV");
-    const greeting = sess.query("SELECT hello() as message", "Pretty");
-    console.log(greeting);
+// Create and use custom functions
+sess.query("CREATE FUNCTION IF NOT EXISTS hello AS () -> 'Hello chDB'", "CSV");
+const greeting = sess.query("SELECT hello() as message", "Pretty");
+console.log(greeting);
 
-    // Aggregate queries
-    const stats = sess.query(`
+// Aggregate queries
+const stats = sess.query(`
         SELECT 
             COUNT(*) as total_users,
             MAX(id) as max_id,
             MIN(id) as min_id
         FROM mydb.users
-    `, "JSON");
-    console.log("Statistics:", stats);
+`, "JSON");
+console.log("Statistics:", stats);
 
-} finally {
-    // Always cleanup the session to free resources
-    sess.cleanup(); // This deletes the database files
-}
+// Keep the persistent database path. sess.cleanup() recursively deletes it;
+// use cleanup() only when you intentionally want to discard this data.
 ```
