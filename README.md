@@ -646,7 +646,7 @@ Native connections can share one data path per process. Close all connections be
 
 Direct Arrow avoids IPC serialization but may still copy buffers. Go's ordinary `database/sql` rows use Parquet; JDBC `ResultSet` uses `RowBinaryWithNamesAndTypes`. Typed Arrow is a separate API in both bindings.
 
-Go's optional Arrow and static modules require root bindings `v2.5.0-rc.2`; the [Go guide](docs/install/go.mdx) covers their build requirements. Rust enables `arrow` by default; `durable` and `durable-s3` are opt-in.
+Go's optional Arrow and static modules select compatible root bindings; the [Go guide](docs/install/go.mdx) covers their build requirements. Rust enables `arrow` by default; `durable` and `durable-s3` are opt-in.
 
 Keep Java's driver, Arrow module and native JAR on the same version. Arrow requires its JVM access flag and a separate connection; it cannot export an existing JDBC result. JDBC transactions and batch updates are unsupported.
 

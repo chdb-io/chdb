@@ -962,48 +962,33 @@ chDB-go runs ClickHouse queries in-process. The default binding loads a shared n
 Install the stable module (Go 1.21+):
 
 ```bash
-go get github.com/chdb-io/chdb-go/v2@v2.4.0
+go get github.com/chdb-io/chdb-go/v2@latest
 ```
 
-Install [stable core v26.11.1](https://github.com/chdb-io/chdb-core/releases/tag/v26.11.1) for your platform and set `CHDB_LIB_PATH` to the absolute path of `libchdb.so`. Alternatively, import the separate [embedded-library module](https://github.com/chdb-io/chdb-go/tree/v2.4.0/lib/embedded); it extracts its packaged shared library at runtime and is not static linking.
+Install [stable core v26.11.1](https://github.com/chdb-io/chdb-core/releases/tag/v26.11.1) for your platform and set `CHDB_LIB_PATH` to the absolute path of `libchdb.so`. Alternatively, import the separate [embedded-library module](https://github.com/chdb-io/chdb-go/tree/main/lib/embedded); it extracts its packaged shared library at runtime and is not static linking.
 
 For the optional CLI:
 
 ```bash
-go install github.com/chdb-io/chdb-go/v2@v2.4.0
+go install github.com/chdb-io/chdb-go/v2@latest
 ```
 
 ### Optional Arrow and native parameter APIs
 Typed Arrow input, batch results and bulk insert require a separate RC module, Go 1.23+, cgo and core `v26.11.1`:
 
 ```bash
-go get github.com/chdb-io/chdb-go/v2/arrow@v0.1.0-rc.1
+go get github.com/chdb-io/chdb-go/v2/arrow@latest
 ```
 
-This selects root bindings `v2.5.0-rc.2`, which also add native named parameters (`{name:Type}`, including `sql.Named`). Stable `v2.4.0` interpolates positional `database/sql` arguments. Neither version supports transactions or prepared statements.
+The Arrow module selects compatible root bindings with native named parameters (`{name:Type}`, including `sql.Named`). Positional `database/sql` arguments are interpolated; transactions and prepared statements are unsupported.
 
-Arrow uses C Data/C Stream with copies into native-owned input buffers. See the [Arrow guide](https://github.com/chdb-io/chdb-go/blob/v2/arrow/v0.1.0-rc.1/v2/arrow/README.md) for types and lifetimes. If an embedded engine is older, point `CHDB_LIB_PATH` at the stable library above.
+Arrow uses C Data/C Stream with copies into native-owned input buffers. See the [Arrow guide](https://github.com/chdb-io/chdb-go/blob/main/v2/arrow/README.md) for types and lifetimes. If an embedded engine is older, point `CHDB_LIB_PATH` at the stable library above.
 
 ### Static linking (experimental)
-Static builds require cgo, a C toolchain and root bindings `v2.5.0-rc.2`. Linux and macOS on amd64/arm64 are supported.
-
-To use stable core `v26.11.1`, extract its platform-specific static release archive and use its matching `chdb.h` and `libchdb.a`. For macOS:
+Static builds require cgo and a C toolchain on Linux or macOS (amd64/arm64). Install the static engine module:
 
 ```bash
-go get github.com/chdb-io/chdb-go/v2@v2.5.0-rc.2
-CHDB_STATIC_DIR=/absolute/path/to/extracted-core-26.11.1
-CGO_ENABLED=1 \
-  CGO_CFLAGS="-DCHDB_STATIC_HEADER=\"$CHDB_STATIC_DIR/chdb.h\"" \
-  CGO_LDFLAGS="-Wl,-force_load,$CHDB_STATIC_DIR/libchdb.a" \
-  go build -tags chdb_static,chdb_static_manual -o myapp .
-```
-
-For Linux linker flags, see [manual linking](https://github.com/chdb-io/chdb-go/blob/main/docs/static-linking.md#manual-linking-advanced).
-
-A separate prepackaged module avoids manual archive linking:
-
-```bash
-go get go.chdb.io/chdb/static@v0.261102.0-rc.1.1
+go get go.chdb.io/chdb/static@latest
 ```
 
 Add this import to the application:
@@ -1016,7 +1001,7 @@ import _ "go.chdb.io/chdb/static"
 CGO_ENABLED=1 go build -tags chdb_static -o myapp .
 ```
 
-This RC module pins core `v26.11.2-rc.1` and selects the matching root binding. `CHDB_LIB_PATH` cannot override a statically linked engine; use manual linking above for stable core. Do not combine the prepackaged import with `chdb_static_manual` or `lib/embedded`.
+The module supplies the engine and selects compatible root bindings. Do not combine it with `lib/embedded`; `CHDB_LIB_PATH` cannot override a statically linked engine.
 
 ## Usage
 ### Command line interface
@@ -1229,8 +1214,8 @@ func main() {
 ## API documentation
 chDB-go provides both high-level and low-level APIs:
 
-- **[High-Level API Documentation](https://github.com/chdb-io/chdb-go/blob/v2.4.0/chdb.md)** - Recommended for most use cases
-- **[Low-Level API Documentation](https://github.com/chdb-io/chdb-go/blob/v2.4.0/lowApi.md)** - For advanced use cases requiring fine-grained control
+- **[High-Level API Documentation](https://github.com/chdb-io/chdb-go/blob/main/chdb.md)** - Recommended for most use cases
+- **[Low-Level API Documentation](https://github.com/chdb-io/chdb-go/blob/main/lowApi.md)** - For advanced use cases requiring fine-grained control
 
 ## System requirements
 - Go 1.21 or later
