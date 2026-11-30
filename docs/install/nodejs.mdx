@@ -7,9 +7,7 @@ keywords: ['chdb', 'nodejs', 'javascript', 'embedded', 'clickhouse', 'sql', 'ola
 doc_type: 'guide'
 ---
 
-chDB-node runs ClickHouse queries in-process from Node.js without a separate database server. The npm package uses native, platform-specific libraries; check its supported platforms before installing.
-
-As of November 30, 2026, npm publishes `chdb@3.6.0` with native core `26.11.1` packages for Linux glibc and macOS, on x64/arm64; Node.js 18+ is required. In addition to the synchronous examples below, it provides asynchronous queries, native named parameters, formatted result streams and direct Arrow APIs. With the optional `apache-arrow` peer, applications can register tables/batches/readers, read typed tables or incremental batches, and bulk-insert Arrow data through C Data/C Stream. The existing `format: 'arrow'` / `toArrow()` route still uses IPC, and direct Arrow can still copy buffers. See the [3.6.0 Arrow guide](https://github.com/chdb-io/chdb-node/blob/v3.6.0/docs/arrow.md) for types, cancellation and cleanup rules. The `chdb/connection` ClickHouse-client adapter and Durable APIs remain experimental.
+`chdb@3.6.0` embeds core `26.11.1` for Node.js 18+ on Linux glibc and macOS (x64/arm64). It supports sync/async queries, native named parameters and result streams. The optional `apache-arrow` peer enables typed input, batch results and bulk insert; see the [Arrow guide](https://github.com/chdb-io/chdb-node/blob/v3.6.0/docs/arrow.md) for ownership and type limits. Direct Arrow may copy buffers; `format: 'arrow'` / `toArrow()` uses IPC. The ClickHouse-client adapter and Durable APIs remain experimental.
 
 ## Installation {#installation}
 

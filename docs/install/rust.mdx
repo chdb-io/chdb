@@ -13,16 +13,16 @@ chDB-rust provides FFI (Foreign Function Interface) bindings for in-process Clic
 
 ### Add the crate {#add-crate}
 
-Add the published `2.2.1` crate to your application's `Cargo.toml` (checked November 30, 2026). The binding still labels its API experimental:
+Add the experimental `2.2.1` crate to `Cargo.toml`:
 
 ```toml
 [dependencies]
 chdb-rust = "=2.2.1"
 ```
 
-On supported Linux/macOS x86_64 and aarch64 targets, the build uses a compatible locally installed `libchdb` and header, or downloads its pinned stable engine version (`v26.11.1`). Generating FFI bindings also requires the Clang/libclang toolchain. To select a local library explicitly, set `CHDB_LIB_DIR` and `CHDB_INCLUDE_DIR`. A system installer that fetches the newest native engine is not necessarily pinned to the version used by this crate. For a dynamically linked binary distributed outside `cargo run`, configure its runtime library path or ship `libchdb` beside it with an appropriate rpath; alternatively, opt into the `static` feature.
+On Linux/macOS x86_64 and aarch64, the build uses a local `libchdb` and matching header or downloads stable core `v26.11.1`. Clang/libclang is required for FFI generation. Set `CHDB_LIB_DIR` and `CHDB_INCLUDE_DIR` to select a local engine. Distributed dynamic binaries need a runtime library path or rpath; enable the `static` feature to link the engine into the executable.
 
-The default `arrow` feature uses Arrow 59 and provides direct C Data/C Stream results, incremental `RecordBatch` output, scoped reader registration, and batch/reader insertion. Existing Arrow IPC output is a separate path; direct Arrow does not guarantee zero-copy conversion. See the [Rust Arrow guide](https://github.com/chdb-io/chdb-rust/blob/v2.2.1/docs/arrow.md) for supported types and ownership. Native named query parameters also work across buffered queries, result streams, Arrow streams and inserts. Durable V1 and its S3 backend remain opt-in through the `durable` and `durable-s3` features.
+The default `arrow` feature uses Arrow 59 for direct batch results, reader registration and bulk insert. Direct Arrow may copy buffers; IPC output remains separate. See the [Arrow guide](https://github.com/chdb-io/chdb-rust/blob/v2.2.1/docs/arrow.md) for types and ownership. Native named parameters work across queries, streams and inserts. `durable` and `durable-s3` are opt-in.
 
 ## Usage {#usage}
 

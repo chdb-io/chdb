@@ -7,43 +7,36 @@ keywords: ['chdb', 'bun', 'javascript', 'typescript', 'embedded', 'clickhouse', 
 doc_type: 'guide'
 ---
 
-chDB-bun provides experimental FFI (Foreign Function Interface) bindings for in-process ClickHouse queries from Bun. As of November 30, 2026, GitHub has a `v2.0.0` source release, while npm `chdb-bun` still serves `1.0.4`; these are not the same implementation. The source release uses native core `26.11.0-rc.2` and requires build tools. It does not expose binary-safe Arrow results, typed Arrow, streaming results or native parameter binding.
+chDB-bun is an experimental FFI binding. This guide builds source release `v2.0.0` with stable core `v26.11.1`; npm still serves `1.0.4`. The binding has no binary-safe Arrow, result streaming or native parameter API.
 
 ## Installation {#installation}
 
 <Steps>
 <Step title="Install system dependencies" id="install-system-dependencies">
 
-First, install the required system dependencies:
-
-#### Install libchdb {#install-libchdb}
-
-The source build's `lib/update_libchdb.sh` downloads core `v26.11.0-rc.2` from [chdb-core releases](https://github.com/chdb-io/chdb-core/releases). A separately installed system library is not a substitute for checking which library the built FFI wrapper actually loads.
-
-#### Install build tools {#install-build-tools}
-
-The source build script invokes `clang`; install Clang on a supported macOS or Linux host.
+Install Bun and Clang on macOS or Linux. The build below downloads [stable core v26.11.1](https://github.com/chdb-io/chdb-core/releases/tag/v26.11.1).
 
 </Step>
 <Step title="Install chDB-bun" id="install-chdb-bun">
 
-The GitHub `v2.0.0` release is a source build; a standalone `bun add github:...` does not install/build the native `.so` file used by its FFI entry point. Clone the audited tag and build it locally:
+Clone the tag and update its downloader's engine pin before building:
 
 ```bash
 git clone --branch v2.0.0 --depth 1 https://github.com/chdb-io/chdb-bun.git
 cd chdb-bun
+sed -i.bak 's/^LATEST_RELEASE=.*/LATEST_RELEASE=v26.11.1/' lib/update_libchdb.sh
 bun install
 bun run build
 ```
 
-Run the examples below from the built source directory; they import `./index.ts`. The separately published npm `chdb-bun` package currently has a different version (`1.0.4`) and is not the source version described here.
+Run the examples from this directory. A `bun add github:...` alone does not build the native wrapper.
 
 </Step>
 </Steps>
 
 ## Usage {#usage}
 
-chDB-bun supports one-off queries and a path-based `Session` wrapper. In `v2.0.0`, the native wrapper keeps one shared connection open while the active path stays the same. Switching paths closes that connection and opens another; separate `Session` objects do not each own an independent native connection. `cleanup()` closes the matching connection and recursively deletes the supplied data directory.
+The native wrapper reuses one connection for the active path. Switching paths replaces it; `Session` objects do not own independent connections. `cleanup()` closes it and deletes the data directory.
 
 ### Ephemeral queries {#ephemeral-queries}
 

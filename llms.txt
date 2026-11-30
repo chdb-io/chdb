@@ -22,9 +22,7 @@ Things to remember when using chDB:
 - [C and C++](https://clickhouse.com/docs/chdb/install/c)
 - [Experimental WebAssembly — chDB in the browser](https://wasm.chdb.io/) (demo currently pins `chdb-wasm@0.3.0`; npm also publishes `0.4.0`)
 
-The [capability and release matrix](https://github.com/chdb-io/chdb#language-binding-capability-matrix), audited November 30, 2026, distinguishes published packages, RCs and source-only work. Published versions checked: Python 4.5.1, native core 26.11.1, Node.js 3.6.0, Go v2.4.0 and Rust 2.2.1. Python, Node and Rust now have direct typed Arrow APIs alongside IPC output; direct C Data/C Stream does not guarantee zero-copy.
-
-[Java/JDBC 1.1.0](https://repo.maven.apache.org/maven2/com/clickhouse/chdb/chdb-jdbc/1.1.0/) is published on Maven Central; its optional Arrow module remains experimental. Go typed Arrow requires the separate `github.com/chdb-io/chdb-go/v2/arrow@v0.1.0-rc.1` module, root bindings v2.5.0-rc.2, Go 1.23+, cgo and a compatible engine; native named parameters are also a root-RC capability, not stable v2.4.0 driver behavior. [Ruby 0.2.0](https://rubygems.org/gems/chdb-ruby/versions/0.2.0) includes chunked streaming. Bun 2.0.0 and [Zig 0.0.10](https://github.com/chdb-io/chdb-zig/releases/tag/0.0.10) are source releases; npm chdb-bun still serves 1.0.4. [.NET 0.0.3.69](https://www.nuget.org/packages/chdb/0.0.3.69) predates the newer main-branch session/runtime-package implementation. Do not present these as feature-equivalent clients or infer unpublished features from a repository README.
+The [capability matrix](https://github.com/chdb-io/chdb#language-binding-capability-matrix) lists published versions, RCs and source-only features, including Java/JDBC, Ruby, .NET and Zig. Use stable core 26.11.1 for native installs unless a package pins its engine. Direct Arrow can still copy buffers; Go's Arrow and [static build](https://clickhouse.com/docs/chdb/install/go#static-linking) require separate opt-in modules.
 
 ## Documentation
 
