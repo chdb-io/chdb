@@ -73,6 +73,10 @@ chDB has the following language bindings:
 * [Bun](/chdb/install/bun)
 * [C and C++](/chdb/install/c)
 
+As of November 30, 2026, the checked published versions are Python `4.5.1`, Node.js `3.6.0`, Go `v2.4.0`, Rust `2.2.1`, and native core `26.11.1`. [Java/JDBC `1.1.0`](https://repo.maven.apache.org/maven2/com/clickhouse/chdb/chdb-jdbc/1.1.0/) is now available from Maven Central with platform-native JARs; its optional `chdb-arrow` module remains experimental. Go's typed Arrow APIs are in the independently published `v0.1.0-rc.1` Arrow module, which requires root bindings `v2.5.0-rc.2`, cgo and a compatible engine; they are not enabled by installing stable Go `v2.4.0` alone.
+
+[Ruby `0.2.0`](https://rubygems.org/gems/chdb-ruby/versions/0.2.0) includes chunked streaming. [Bun `2.0.0`](https://github.com/chdb-io/chdb-bun/releases/tag/v2.0.0) and [Zig `0.0.10`](https://github.com/chdb-io/chdb-zig/releases/tag/0.0.10) have source releases; npm `chdb-bun` remains `1.0.4`, and Zig's current build targets are Linux x86_64/aarch64. [.NET's published `0.0.3.69`](https://www.nuget.org/packages/chdb/0.0.3.69) does not include its newer main-branch session/runtime-packaging work. These clients are not feature-equivalent. The [browser WebAssembly build](https://wasm.chdb.io/) remains experimental, and its shell pins `0.3.0` while npm publishes `0.4.0`.
+
 ## How do I get started? {#how-do-i-get-started}
 
 * If you're using [Go](/chdb/install/go), [Rust](/chdb/install/rust), [NodeJS](/chdb/install/nodejs), [Bun](/chdb/install/bun) or [C and C++](/chdb/install/c), take a look at the corresponding language pages.

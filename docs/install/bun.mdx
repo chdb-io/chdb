@@ -7,7 +7,7 @@ keywords: ['chdb', 'bun', 'javascript', 'typescript', 'embedded', 'clickhouse', 
 doc_type: 'guide'
 ---
 
-chDB-bun provides experimental FFI (Foreign Function Interface) bindings for chDB, enabling you to run ClickHouse queries directly in your Bun applications with zero external dependencies.
+chDB-bun provides experimental FFI (Foreign Function Interface) bindings for in-process ClickHouse queries from Bun. As of November 30, 2026, GitHub has a `v2.0.0` source release, while npm `chdb-bun` still serves `1.0.4`; these are not the same implementation. The source release uses native core `26.11.0-rc.2` and requires build tools. It does not expose binary-safe Arrow results, typed Arrow, streaming results or native parameter binding.
 
 ## Installation {#installation}
 
@@ -18,45 +18,43 @@ First, install the required system dependencies:
 
 #### Install libchdb {#install-libchdb}
 
-```bash
-curl -sL https://lib.chdb.io | bash
-```
+The source build's `lib/update_libchdb.sh` downloads core `v26.11.0-rc.2` from [chdb-core releases](https://github.com/chdb-io/chdb-core/releases). A separately installed system library is not a substitute for checking which library the built FFI wrapper actually loads.
 
 #### Install build tools {#install-build-tools}
 
-You'll need either `gcc` or `clang` installed on your system:
+The source build script invokes `clang`; install Clang on a supported macOS or Linux host.
 
 </Step>
 <Step title="Install chDB-bun" id="install-chdb-bun">
 
-```bash
-# Install from the GitHub repository
-bun add github:chdb-io/chdb-bun
+The GitHub `v2.0.0` release is a source build; a standalone `bun add github:...` does not install/build the native `.so` file used by its FFI entry point. Clone the audited tag and build it locally:
 
-# Or clone and build locally
-git clone https://github.com/chdb-io/chdb-bun.git
+```bash
+git clone --branch v2.0.0 --depth 1 https://github.com/chdb-io/chdb-bun.git
 cd chdb-bun
 bun install
 bun run build
 ```
+
+Run the examples below from the built source directory; they import `./index.ts`. The separately published npm `chdb-bun` package currently has a different version (`1.0.4`) and is not the source version described here.
 
 </Step>
 </Steps>
 
 ## Usage {#usage}
 
-chDB-bun supports two query modes: ephemeral queries for one-time operations and persistent sessions for maintaining database state.
+chDB-bun supports one-off queries and a path-based `Session` wrapper. In `v2.0.0`, the native wrapper keeps one shared connection open while the active path stays the same. Switching paths closes that connection and opens another; separate `Session` objects do not each own an independent native connection. `cleanup()` closes the matching connection and recursively deletes the supplied data directory.
 
 ### Ephemeral queries {#ephemeral-queries}
 
 For simple, one-off queries that don't require persistent state:
 
 ```typescript
-import { query } from 'chdb-bun';
+import { query } from './index.ts';
 
 // Basic query
 const result = query("SELECT version()", "CSV");
-console.log(result); // "23.10.1.1"
+console.log(result); // Version of the loaded native engine
 
 // Query with different output formats
 const jsonResult = query("SELECT 1 as id, 'Hello' as message", "JSON");
@@ -76,51 +74,48 @@ console.log(systemInfo);
 For complex operations that require maintaining state across queries:
 
 ```typescript
-import { Session } from 'chdb-bun';
+import { Session } from './index.ts';
 
 // Create a session with persistent storage
 const sess = new Session('./chdb-bun-tmp');
 
-try {
-    // Create a database and table
-    sess.query(`
+// Create a database and table
+sess.query(`
         CREATE DATABASE IF NOT EXISTS mydb;
         CREATE TABLE IF NOT EXISTS mydb.users (
             id UInt32,
             name String,
             email String
         ) ENGINE = MergeTree() ORDER BY id
-    `, "CSV");
+`, "CSV");
 
-    // Insert data
-    sess.query(`
+// Insert data
+sess.query(`
         INSERT INTO mydb.users VALUES 
         (1, 'Alice', 'alice@example.com'),
         (2, 'Bob', 'bob@example.com'),
         (3, 'Charlie', 'charlie@example.com')
-    `, "CSV");
+`, "CSV");
 
-    // Query the data
-    const users = sess.query("SELECT * FROM mydb.users ORDER BY id", "JSON");
-    console.log("Users:", users);
+// Query the data
+const users = sess.query("SELECT * FROM mydb.users ORDER BY id", "JSON");
+console.log("Users:", users);
 
-    // Create and use custom functions
-    sess.query("CREATE FUNCTION IF NOT EXISTS hello AS () -> 'Hello chDB'", "CSV");
-    const greeting = sess.query("SELECT hello() as message", "Pretty");
-    console.log(greeting);
+// Create and use custom functions
+sess.query("CREATE FUNCTION IF NOT EXISTS hello AS () -> 'Hello chDB'", "CSV");
+const greeting = sess.query("SELECT hello() as message", "Pretty");
+console.log(greeting);
 
-    // Aggregate queries
-    const stats = sess.query(`
+// Aggregate queries
+const stats = sess.query(`
         SELECT 
             COUNT(*) as total_users,
             MAX(id) as max_id,
             MIN(id) as min_id
         FROM mydb.users
-    `, "JSON");
-    console.log("Statistics:", stats);
+`, "JSON");
+console.log("Statistics:", stats);
 
-} finally {
-    // Always cleanup the session to free resources
-    sess.cleanup(); // This deletes the database files
-}
+// Keep the persistent database path. sess.cleanup() recursively deletes it;
+// use cleanup() only when you intentionally want to discard this data.
 ```

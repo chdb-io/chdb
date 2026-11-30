@@ -2,22 +2,27 @@
 title: 'Installing chDB for Rust'
 sidebarTitle: 'Rust'
 slug: /install/rust
-description: 'How to install and use chDB Rust bindingsd'
+description: 'How to install and use chDB Rust bindings'
 keywords: ['chdb', 'embedded', 'clickhouse-lite', 'rust', 'install', 'ffi', 'bindings']
 doc_type: 'guide'
 ---
 
-chDB-rust provides experimental FFI (Foreign Function Interface) bindings for chDB, enabling you to run ClickHouse queries directly in your Rust applications with zero external dependencies.
+chDB-rust provides FFI (Foreign Function Interface) bindings for in-process ClickHouse queries without a separate database server. The crate has Rust dependencies and needs a compatible native chDB library at link or runtime.
 
 ## Installation {#installation}
 
-### Install libchdb {#install-libchdb}
+### Add the crate {#add-crate}
 
-Install the chDB library:
+Add the published `2.2.1` crate to your application's `Cargo.toml` (checked November 30, 2026). The binding still labels its API experimental:
 
-```bash
-curl -sL https://lib.chdb.io | bash
+```toml
+[dependencies]
+chdb-rust = "=2.2.1"
 ```
+
+On supported Linux/macOS x86_64 and aarch64 targets, the build uses a compatible locally installed `libchdb` and header, or downloads its pinned stable engine version (`v26.11.1`). Generating FFI bindings also requires the Clang/libclang toolchain. To select a local library explicitly, set `CHDB_LIB_DIR` and `CHDB_INCLUDE_DIR`. A system installer that fetches the newest native engine is not necessarily pinned to the version used by this crate. For a dynamically linked binary distributed outside `cargo run`, configure its runtime library path or ship `libchdb` beside it with an appropriate rpath; alternatively, opt into the `static` feature.
+
+The default `arrow` feature uses Arrow 59 and provides direct C Data/C Stream results, incremental `RecordBatch` output, scoped reader registration, and batch/reader insertion. Existing Arrow IPC output is a separate path; direct Arrow does not guarantee zero-copy conversion. See the [Rust Arrow guide](https://github.com/chdb-io/chdb-rust/blob/v2.2.1/docs/arrow.md) for supported types and ownership. Native named query parameters also work across buffered queries, result streams, Arrow streams and inserts. Durable V1 and its S3 backend remain opt-in through the `durable` and `durable-s3` features.
 
 ## Usage {#usage}
 
@@ -38,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     println!("ClickHouse version: {}", result.data_utf8()?);
     
-    // Query with CSV file
+    // Query a CSV file if data.csv exists in the working directory
     let result = execute(
         "SELECT * FROM file('data.csv', 'CSV')",
         Some(&[Arg::OutputFormat(OutputFormat::JSONEachRow)])
@@ -51,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Stateful usage (Sessions) {#stateful-usage-sessions}
 
-For queries requiring persistent state like databases and tables:
+For queries that maintain state across calls, the example below uses a temporary directory. Add `tempdir = "0.3.7"` to your application's dependencies. The opt-in `with_auto_cleanup(true)` deletes that directory after the final handle closes; use a caller-owned path without auto-cleanup if the data must survive the process.
 
 ```rust
 use chdb_rust::{
@@ -70,29 +75,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session = SessionBuilder::new()
         .with_data_path(tmp.path())
         .with_arg(Arg::LogLevel(LogLevel::Debug))
-        .with_auto_cleanup(true)  // Cleanup on drop
+        .with_auto_cleanup(true)  // Delete this temporary data directory on drop
         .build()?;
 
     // Create database and table
+    session.execute("CREATE DATABASE demo", None)?;
     session.execute(
-        "CREATE DATABASE demo; USE demo", 
-        Some(&[Arg::MultiQuery])
-    )?;
-
-    session.execute(
-        "CREATE TABLE logs (id UInt64, msg String) ENGINE = MergeTree() ORDER BY id",
+        "CREATE TABLE demo.logs (id UInt64, msg String) ENGINE = MergeTree() ORDER BY id",
         None,
     )?;
 
     // Insert data
     session.execute(
-        "INSERT INTO logs (id, msg) VALUES (1, 'Hello'), (2, 'World')",
+        "INSERT INTO demo.logs (id, msg) VALUES (1, 'Hello'), (2, 'World')",
         None,
     )?;
 
     // Query data
     let result = session.execute(
-        "SELECT * FROM logs ORDER BY id",
+        "SELECT * FROM demo.logs ORDER BY id",
         Some(&[Arg::OutputFormat(OutputFormat::JSONEachRow)]),
     )?;
 
@@ -121,12 +122,9 @@ cargo build
 cargo test
 ```
 
-### Development dependencies {#development-dependencies}
+### Dependency categories {#dependency-categories}
 
-The project includes these development dependencies:
-- `bindgen` (v0.70.1) - Generate FFI bindings from C headers
-- `tempdir` (v0.3.7) - Temporary directory handling in tests
-- `thiserror` (v1) - Error handling utilities
+The crate uses `bindgen` to generate FFI bindings during its build and `thiserror` as a regular dependency. `tempdir` is only a development dependency of the crate, so applications using the temporary-session example above must add it explicitly.
 
 ## Error handling {#error-handling}
 
@@ -135,9 +133,10 @@ chDB Rust provides comprehensive error handling through the `Error` enum:
 ```rust
 use chdb_rust::{execute, error::Error};
 
-match execute("SELECT 1", None) {
+fn main() {
+  match execute("SELECT 1", None) {
     Ok(result) => {
-        println!("Success: {}", result.data_utf8()?);
+        println!("Success: {}", result.data_utf8_lossy());
     },
     Err(Error::QueryError(msg)) => {
         eprintln!("Query failed: {}", msg);
@@ -151,6 +150,7 @@ match execute("SELECT 1", None) {
     Err(e) => {
         eprintln!("Other error: {}", e);
     }
+  }
 }
 ```
 

@@ -34,7 +34,7 @@
 </div>
 
 ## 安装方式
-目前，chDB 只支持在 macOS（x86_64 和 ARM64）和 Linux 上的 Python 3.9+。
+Python 版 `chdb` 包支持 macOS 和 Linux（x86_64 和 ARM64）上的 Python 3.9+；各语言绑定的已发布版本、Arrow 输入／输出、流式查询、参数绑定和平台限制见[跨语言能力矩阵](README.md#language-binding-capability-matrix)（核查日期：2026-11-30）。矩阵区分稳定包、RC 和仅源码可用的功能；Java/JDBC 1.1.0 已发布至 Maven Central，可选 Arrow 模块仍为实验性；Go 的类型化 Arrow API 需要独立 RC 模块。浏览器中可试用实验性的 [WebAssembly 版本](https://wasm.chdb.io/)，它不等同于原生包的全部能力。
 ```bash
 pip install chdb
 ```
