@@ -6,6 +6,9 @@ import unittest
 import tempfile
 import os
 
+import pandas as pd
+import pytest
+
 from datastore import DataStore
 from tests.test_utils import assert_frame_equal
 
@@ -648,6 +651,20 @@ class TestSQLOptimizedMethods(unittest.TestCase):
         ds_result = ds.describe()
 
         assert_frame_equal(ds_result.to_df(), pd_result)
+
+
+@pytest.mark.parametrize("with_numeric_column", [False, True], ids=["boolean-only", "mixed"])
+def test_describe_parquet_boolean_columns(tmp_path, with_numeric_column):
+    data = {"flag": [True, False, True]}
+    if with_numeric_column:
+        data["value"] = [3, 8, 9]
+    frame = pd.DataFrame(data)
+    path = tmp_path / "data.parquet"
+    frame.to_parquet(path, index=False)
+
+    result = DataStore.from_file(str(path)).describe().to_df()
+
+    pd.testing.assert_frame_equal(result, frame.describe())
 
 
 if __name__ == "__main__":
