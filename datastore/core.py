@@ -4698,11 +4698,12 @@ class DataStore(PandasCompatMixin):
         probe_df = self._probe_schema()
         dtypes = probe_df.dtypes
 
-        # Find numeric columns
+        # pandas describe() treats boolean columns as categorical, not numeric.
         numeric_cols = [
             col
             for col in dtypes.index
             if pd.api.types.is_numeric_dtype(dtypes[col])
+            and not pd.api.types.is_bool_dtype(dtypes[col])
         ]
 
         # Without numeric columns pandas describes the others (count, unique, top, freq), which the pandas path does.
