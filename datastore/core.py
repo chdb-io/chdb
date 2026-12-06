@@ -51,7 +51,7 @@ from .exceptions import (
 )
 from .connection import Connection, QueryResult
 from .executor import Executor
-from .table_functions import create_table_function, PythonTableFunction, TableFunction
+from .table_functions import create_table_function, FileTableFunction, PythonTableFunction, TableFunction
 from .uri_parser import parse_uri
 from .pandas_compat import PandasCompatMixin
 from .lazy_ops import LazyOp, LazyRelationalOp
@@ -2296,6 +2296,18 @@ class DataStore(PandasCompatMixin):
 
         if segment.is_first_segment and (self._table_function or self.table_name):
             # First segment: execute from original data source
+            groupby_agg = segment.plan.groupby_agg if segment.plan else None
+            if (
+                isinstance(self._table_function, FileTableFunction)
+                and not self._joins
+                and groupby_agg is not None
+                and groupby_agg.runs_in_pandas()
+            ):
+                categorical_input = self._table_function.read_categorical_parquet(groupby_agg.groupby_cols)
+                if categorical_input is not None:
+                    self._logger.debug("  Categorical Parquet group key: executing segment with pandas")
+                    return self._execute_pandas_segment(segment, categorical_input, profiler)
+
             if self._executor is None:
                 with profiler.step("Connection"):
                     self._logger.debug("Connecting to data source...")
@@ -2416,9 +2428,7 @@ class DataStore(PandasCompatMixin):
                 )
             ):
                 self._logger.debug("  Categorical group key: executing segment with pandas")
-                for op in segment.ops:
-                    df = op.execute(df, self)
-                return df
+                return self._execute_pandas_segment(segment, df, profiler)
 
             plan = segment.plan
             if plan is None:
