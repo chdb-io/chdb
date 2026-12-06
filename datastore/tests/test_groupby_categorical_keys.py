@@ -32,11 +32,31 @@ def _df(ordered=True):
     )
 
 
-def test_issue_chain():
-    ds_result = DataStore(_issue_df()).groupby("g", observed=True)["v"].sum()
-    pd_result = _issue_df().groupby("g", observed=True)["v"].sum()
+@pytest.mark.parametrize("source", ["dataframe", "parquet"])
+def test_issue_chain(source, tmp_path):
+    df = _issue_df()
+    if source == "dataframe":
+        ds = DataStore(df)
+    else:
+        path = str(tmp_path / "categories.parquet")
+        df.to_parquet(path)
+        ds = DataStore.from_file(path)
+    ds_result = ds.groupby("g", observed=True)["v"].sum()
+    pd_result = df.groupby("g", observed=True)["v"].sum()
     assert list(pd_result.index) == ["lo", "mid", "hi"]
     assert_series_equal(ds_result, pd_result)
+
+
+def test_parquet_categorical_groups_after_filter(tmp_path):
+    df = _df()
+    path = str(tmp_path / "categories.parquet")
+    df.to_parquet(path)
+    ds = DataStore.from_file(path)
+
+    def chain(frame):
+        return frame[frame["w"] > 1].groupby("g", observed=False, dropna=False)[["w"]].sum()
+
+    assert_frame_equal(chain(ds).to_pandas(), chain(df))
 
 
 SERIES_CHAINS = [
