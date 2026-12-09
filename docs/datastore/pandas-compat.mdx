@@ -342,7 +342,8 @@ result = ds.apply(lambda row: row['a'] + row['b'], axis=1)
 result = ds.agg({'col1': 'sum', 'col2': 'mean'})
 result = ds.agg(['sum', 'mean', 'std'])
 
-# Pipe
+# Pipe: each function receives the lazy DataStore, so the chain stays lazy.
+# A function that needs a real DataFrame (e.g. pd.concat) receives one.
 result = (ds
     .pipe(filter_active)
     .pipe(calculate_metrics)
