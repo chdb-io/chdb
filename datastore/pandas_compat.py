@@ -1687,8 +1687,31 @@ class PandasCompatMixin:
             return self._wrap_result(df.applymap(func, na_action=na_action, **kwargs))
 
     def pipe(self, func, *args, **kwargs):
-        """Apply chainable functions that expect Series or DataFrames."""
-        result = self._get_df().pipe(func, *args, **kwargs)
+        """Apply chainable functions that expect Series or DataFrames.
+
+        Like pandas, ``func`` is called with a shallow copy of this DataStore,
+        so the DataStore operations it applies stay lazy and in-place changes
+        don't reach this DataStore. A function that fails on the DataStore
+        because it needs a real DataFrame (e.g. ``pd.concat``) is called
+        again with the DataFrame.
+        """
+        if isinstance(func, tuple):
+            pipe_func, target = func
+            if target in kwargs:
+                raise ValueError(f"{target} is both the pipe target and a keyword argument")
+
+            def call(data):
+                return pipe_func(*args, **{**kwargs, target: data})
+
+        else:
+
+            def call(data):
+                return func(data, *args, **kwargs)
+
+        try:
+            result = call(copy(self))
+        except Exception:
+            result = self._get_df().pipe(func, *args, **kwargs)
         return self._wrap_result(result)
 
     def transform(self, func, axis=0, *args, **kwargs):
