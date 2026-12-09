@@ -210,6 +210,7 @@ def _op_effect(op) -> tuple:
         LazyDropColumns,
         LazyFillNA,
         LazyMask,
+        LazyQuery,
         LazyRenameColumns,
         LazyWhere,
     )
@@ -234,6 +235,8 @@ def _op_effect(op) -> tuple:
                 )
                 names = frozenset(projection_name(f) for f in fields)
                 effect = ("select", plain, False, names - plain)
+    elif isinstance(op, LazyQuery):
+        effect = ("rows",)
     elif isinstance(op, (LazyColumnAssignment, LazyAssignCallable)):
         effect = ("assign", op.column)
     elif isinstance(op, (LazyColumnSelection, LazyDropColumns)):
