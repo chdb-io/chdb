@@ -8,10 +8,13 @@ supporting various data sources with their specific capabilities and settings.
 import os
 import threading
 from urllib.parse import urlsplit
-from typing import Dict, Any, List, Optional
+from typing import TYPE_CHECKING, Dict, Any, List, Optional, Sequence
 from abc import ABC, abstractmethod
 from .exceptions import DataStoreError
 from .utils import format_identifier
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 class TableFunction(ABC):
@@ -304,6 +307,42 @@ class FileTableFunction(TableFunction):
     @property
     def can_write(self) -> bool:
         return True
+
+    def read_categorical_parquet(self, keys: Sequence[str]) -> Optional["pd.DataFrame"]:
+        """Use Arrow for a local Parquet group key with a stored dictionary."""
+        from .config import is_performance_mode
+
+        path = self.params.get("path")
+        if (
+            self._row_number_format() != "parquet"
+            or self.params.get("structure")
+            or self.params.get("compression")
+            or is_performance_mode()
+            or not path
+            or any(char in os.fspath(path) for char in "*?{")
+            or not os.path.isfile(path)
+        ):
+            return None
+
+        from pyarrow import ArrowInvalid, types
+        from pyarrow.parquet import ParquetFile
+
+        try:
+            parquet = ParquetFile(path)
+        except (ArrowInvalid, OSError):
+            # Let ClickHouse report errors from the original file source.
+            return None
+
+        with parquet:
+            if any(
+                field.name in keys and types.is_dictionary(field.type)
+                for field in parquet.schema_arrow
+            ):
+                # The dictionary can include unseen labels. Read it along
+                # with the values so pandas keeps category order and observed.
+                # Keep physical columns and row positions as the SQL reader does.
+                return parquet.read().to_pandas(ignore_metadata=True)
+        return None
 
     def to_sql(self, quote_char: str = '"') -> str:
         path = self.params.get("path")
