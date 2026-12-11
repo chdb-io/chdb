@@ -6483,7 +6483,9 @@ class DataStore(PandasCompatMixin):
 
         For ``if_exists="replace"`` with the pure-remote path,
         ``CREATE OR REPLACE TABLE … AS SELECT`` is used for atomic
-        replacement (no data-loss window).
+        replacement (no data-loss window). The DataFrame-upload path loads an
+        existing target's replacement into a staging table and swaps it in
+        with ``EXCHANGE TABLES``.
 
         Args:
             name: Target table name. Supports "database.table" format.
@@ -6492,8 +6494,11 @@ class DataStore(PandasCompatMixin):
                 - "replace": For SQL-pushable pipelines (same- or
                   cross-server), atomic CREATE OR REPLACE TABLE ... AS SELECT
                   (no data-loss window). For Pandas-only pipelines (DataFrame
-                  upload), which can't be made atomic, raise if the target
-                  already exists; otherwise create + insert.
+                  upload), an existing target is replaced atomically by
+                  uploading into a staging table and running EXCHANGE TABLES,
+                  which needs the target database to use the Atomic engine
+                  (the ClickHouse default); a missing target is created and
+                  then filled.
                 - "append": INSERT into existing table
             index: Whether to write the DataFrame index as a column
             index_label: Column name(s) for the index
@@ -6515,8 +6520,8 @@ class DataStore(PandasCompatMixin):
             DataStoreError: If this DataStore wraps a pure in-memory DataFrame
                 and no explicit ``host`` is given.
             QueryError: For the DataFrame-upload path with if_exists="replace"
-                when the target already exists (a non-atomic overwrite is
-                refused).
+                when EXCHANGE TABLES fails on the existing target (for example
+                in a non-Atomic database). The target is left unchanged.
             ExecutionError: If a remote DDL/INSERT fails — including the
                 if_exists="fail" case, where the target already existing is
                 surfaced by ClickHouse rejecting CREATE TABLE (no library-side
@@ -6635,22 +6640,23 @@ class DataStore(PandasCompatMixin):
             else:
                 # Pipeline that isn't one SQL query (always cross-server here,
                 # since same_server implies fully_sql). Data must round-trip
-                # through local chDB, so DROP + CREATE + INSERT cannot be
-                # made atomic. Refuse to overwrite an existing target.
-                if self._check_remote_table_exists(database, table_name):
-                    raise QueryError(
-                        f"Cannot atomically replace '{database}.{table_name}'. "
-                        f"Drop the target table manually first, or pick a "
-                        f"different target name."
-                    )
+                # through local chDB, so an existing target is replaced by
+                # loading a staging table and swapping it in.
+                table_exists = self._check_remote_table_exists(database, table_name)
                 local_df = self._materialize_for_writeback(index, index_label)
-                self._create_target_table(
-                    local_df, target_ref, engine_clause, q,
-                )
-                self._do_insert(
-                    False, local_df, database, table_name,
-                    target_ref, same_server,
-                )
+                if table_exists:
+                    self._replace_via_staging_table(
+                        local_df, database, table_name, target_ref,
+                        engine_clause, q,
+                    )
+                else:
+                    self._create_target_table(
+                        local_df, target_ref, engine_clause, q,
+                    )
+                    self._do_insert(
+                        False, local_df, database, table_name,
+                        target_ref, same_server,
+                    )
             return
 
         # ==================================================================
@@ -6698,6 +6704,54 @@ class DataStore(PandasCompatMixin):
         )
 
     # ---- internal helpers for to_clickhouse ----
+
+    def _replace_via_staging_table(
+        self,
+        local_df: "pd.DataFrame",
+        database: str,
+        table_name: str,
+        target_ref: str,
+        engine_clause: str,
+        q: str,
+    ) -> None:
+        """Atomically replace an existing remote table with ``local_df``.
+
+        The DataFrame upload cannot use CREATE OR REPLACE TABLE ... AS SELECT,
+        so do what the server does for that statement: load the rows into a
+        staging table in the target database, swap it with the target via
+        ``EXCHANGE TABLES`` (needs the Atomic database engine, the ClickHouse
+        default), then drop the staging table, which now holds the old rows.
+        If anything fails before the swap, the target is left unchanged.
+        """
+        import uuid
+
+        staging = f"_tmp_replace_{uuid.uuid4().hex}"
+        staging_ref = (
+            f"{format_identifier(database, q)}.{format_identifier(staging, q)}"
+        )
+        try:
+            self._create_target_table(local_df, staging_ref, engine_clause, q)
+            self._insert_dataframe_to_remote(local_df, database, staging)
+            try:
+                self._execute_remote_ddl(
+                    f"EXCHANGE TABLES {target_ref} AND {staging_ref}"
+                )
+            except ExecutionError as e:
+                raise QueryError(
+                    f"Cannot atomically replace '{database}.{table_name}': "
+                    f"EXCHANGE TABLES failed (it needs a database with the "
+                    f"Atomic engine). Drop the target table manually first, "
+                    f"or pick a different target name.\n{e}"
+                ) from e
+        finally:
+            # Best effort: a failed cleanup must not mask the original error
+            # or turn a completed swap into a failure.
+            try:
+                self._execute_remote_ddl(f"DROP TABLE IF EXISTS {staging_ref}")
+            except ExecutionError as e:
+                self._logger.warning(
+                    "Could not drop staging table %s: %s", staging_ref, e,
+                )
 
     def _create_target_table(
         self,
