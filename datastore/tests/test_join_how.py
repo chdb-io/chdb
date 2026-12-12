@@ -6,6 +6,7 @@ Mirror tests against pandas merge on DataFrame, Parquet and CSV sources,
 and on mixed sources, where a SQL-backed join runs as a pandas merge.
 """
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -93,7 +94,7 @@ def _expected_merge(how, right=RIGHT):
 @pytest.mark.parametrize("source", SOURCES)
 @pytest.mark.parametrize("how", list(HOWS), ids=[str(h) for h in HOWS])
 @pytest.mark.parametrize("api", ["join", "merge"])
-def test_join_type_matches_pandas_merge(request, make_sides, source, how, api):
+def test_join_type_matches_pandas_merge(make_sides, source, how, api):
     pandas_how = HOWS[how]
     pd_result = _expected_merge(pandas_how)
 
@@ -109,13 +110,6 @@ def test_join_type_matches_pandas_merge(request, make_sides, source, how, api):
         # merge() with a DataFrame side, or without keys, merges right away
         if api == "join":
             assert [op.how for op in joins] == [pandas_how]
-    if in_sql and pandas_how in ("right", "outer"):
-        request.applymarker(
-            pytest.mark.xfail(
-                reason="SQL RIGHT/FULL JOIN rows are not in pandas merge order",
-                strict=False,
-            )
-        )
     if in_sql:
         # A SQL outer join reads unmatched columns as nullable (Int64 with
         # NA), pandas as float64 with NaN
@@ -123,6 +117,113 @@ def test_join_type_matches_pandas_merge(request, make_sides, source, how, api):
         assert list(ds_result.index) == list(pd_result.index)
     else:
         assert_datastore_equals_pandas(ds_result, pd_result, check_index=True)
+
+
+def _write(df, path, fmt):
+    if fmt == "parquet":
+        df.to_parquet(path)
+    else:
+        df.to_csv(path, index=False)
+    return path
+
+
+@pytest.fixture(scope="module")
+def large_files(tmp_path_factory):
+    """A 300,000-row left file and a 20,000-row right file, per format.
+
+    Every key appears about 15 times on the left; some right keys appear
+    twice and some never match, so the order of the matches of one key and
+    of unmatched rows is checked too.
+    """
+    rng = np.random.default_rng(758)
+    left = pd.DataFrame({"k": rng.integers(0, 25_000, 300_000), "a": np.arange(300_000)})
+    keys = np.concatenate([rng.permutation(20_000)[:18_000], rng.integers(0, 20_000, 2_000)])
+    right = pd.DataFrame({"k": keys, "b": np.arange(20_000)})
+    tmp = tmp_path_factory.mktemp("large_join")
+    files = {
+        fmt: (_write(left, str(tmp / f"l.{fmt}"), fmt), _write(right, str(tmp / f"r.{fmt}"), fmt))
+        for fmt in ("csv", "parquet")
+    }
+    return left, right, files
+
+
+@pytest.mark.parametrize("fmt", ["csv", "parquet"])
+@pytest.mark.parametrize("how", ["inner", "left", "right", "outer"])
+def test_large_file_merge_row_order(large_files, fmt, how):
+    """merge() of file sources keeps pandas merge's row order (issue 758).
+
+    The engine joins large files over several threads, so without an
+    explicit order the rows came back in a different order on every run.
+    """
+    left, right, files = large_files
+    lp, rp = files[fmt]
+    ds_result = DataStore.from_file(lp).merge(DataStore.from_file(rp), on="k", how=how)
+    assert_datastore_equals_pandas_chdb_compat(ds_result, left.merge(right, on="k", how=how))
+
+
+@pytest.mark.parametrize("how", ["inner", "left", "right", "outer"])
+def test_merge_left_on_right_on_row_order(tmp_path, how):
+    """With differently named keys (JOIN ... ON), an outer join sorts by the
+    key of whichever side the row has."""
+    # Unique left keys: pandas 2 orders a many-to-many inner join differently
+    left = pd.DataFrame({"k": [3, 1, 4, 2, 7], "a": [0, 1, 2, 3, 4]})
+    right = pd.DataFrame({"j": [2, 3, 5, 3, 0], "b": [0, 1, 2, 3, 4]})
+    lp = _write(left, str(tmp_path / "l.parquet"), "parquet")
+    rp = _write(right, str(tmp_path / "r.parquet"), "parquet")
+    ds_result = DataStore.from_file(lp).merge(
+        DataStore.from_file(rp), left_on="k", right_on="j", how=how
+    )
+    assert ds_result._joins
+    pd_result = left.merge(right, left_on="k", right_on="j", how=how)
+    assert_datastore_equals_pandas_chdb_compat(ds_result, pd_result)
+
+
+@pytest.mark.parametrize("fmt", ["csv", "parquet"])
+@pytest.mark.parametrize("first,second", [
+    ("inner", "right"), ("right", "inner"), ("inner", "outer"), ("outer", "left"),
+])
+def test_chained_merges_row_order(tmp_path, fmt, first, second):
+    """Each JOIN orders the rows of the joins before it as their left side."""
+    a = pd.DataFrame({"k": [3, 1, 3, 2], "a": [0, 1, 2, 3]})
+    b = pd.DataFrame({"k": [2, 3, 5, 3], "m": [1, 0, 1, 2], "b": [0, 1, 2, 3]})
+    # Unique keys on c: pandas 2 orders a many-to-many inner join differently
+    c = pd.DataFrame({"m": [2, 1, 9, 0], "c": [0, 1, 2, 3]})
+    paths = [_write(df, str(tmp_path / f"{n}.{fmt}"), fmt) for n, df in zip("abc", (a, b, c))]
+    ds_a, ds_b, ds_c = (DataStore.from_file(p) for p in paths)
+    ds_result = ds_a.merge(ds_b, on="k", how=first).merge(ds_c, on="m", how=second)
+    assert len(ds_result._joins) == 2
+    pd_result = a.merge(b, on="k", how=first).merge(c, on="m", how=second)
+    # The second JOIN's USING column comes first, unlike pandas' column order
+    assert_datastore_equals_pandas_chdb_compat(ds_result, pd_result, check_column_order=False)
+
+
+@pytest.mark.parametrize("how", ["inner", "left", "right", "outer"])
+def test_merge_then_filter_and_head_row_order(tmp_path, how):
+    """A filter and a limit after the JOIN apply to the rows in merge order."""
+    left = pd.DataFrame({"k": [4, 3, 1, 3, 2, 2], "a": [0, 1, 2, 3, 4, 5]})
+    right = pd.DataFrame({"k": [2, 3, 5, 3, 1], "b": [0, 1, 2, 3, 4]})
+    lp = _write(left, str(tmp_path / "l.csv"), "csv")
+    rp = _write(right, str(tmp_path / "r.csv"), "csv")
+    ds = DataStore.from_file(lp).merge(DataStore.from_file(rp), on="k", how=how)
+    pd_df = left.merge(right, on="k", how=how)
+    assert_datastore_equals_pandas_chdb_compat(
+        ds[ds["k"] != 2].head(7), pd_df[pd_df["k"] != 2].head(7)
+    )
+
+
+@pytest.mark.parametrize("how", ["inner", "left", "right", "outer"])
+def test_merge_then_pandas_step_row_order(tmp_path, how):
+    """A step that runs in pandas after the JOIN reads its rows in merge order."""
+    left = pd.DataFrame({"k": [4, 3, 1, 3, 2, 2], "a": [0, 1, 2, 3, 4, 5]})
+    right = pd.DataFrame({"k": [2, 3, 5, 3, 1], "b": [0, 1, 2, 3, 4]})
+    lp = _write(left, str(tmp_path / "l.csv"), "csv")
+    rp = _write(right, str(tmp_path / "r.csv"), "csv")
+    ds = DataStore.from_file(lp).merge(DataStore.from_file(rp), on="k", how=how)
+    pd_df = left.merge(right, on="k", how=how)
+    assert_datastore_equals_pandas_chdb_compat(ds.iloc[2:5], pd_df.iloc[2:5])
+    assert_datastore_equals_pandas_chdb_compat(
+        ds.assign(u=ds["b"].cumsum()), pd_df.assign(u=pd_df["b"].cumsum())
+    )
 
 
 @pytest.mark.parametrize("source", SOURCES)

@@ -199,10 +199,14 @@ class TableFunction(ABC):
         settings = ", ".join(self._file_order_settings())
         return f"(SELECT * FROM {self.to_sql(quote_char)} SETTINGS {settings})"
 
-    def row_position_source(self, column: str, quote_char: str = '"') -> str:
+    def row_position_source(
+        self, column: str, quote_char: str = '"', nullable: bool = False
+    ) -> str:
         """
         SQL reading this source in file order with each row's position in
         the file as ``column`` (the source must have row positions).
+        ``nullable`` makes the position Nullable, so an outer JOIN fills it
+        with NULL rather than 0 for a row this source has no match for.
 
         Parquet takes the position from the reader's ``_row_number``: chDB
         moves outer filters into the Parquet reader (PREWHERE, row-group
@@ -218,6 +222,8 @@ class TableFunction(ABC):
             position = "_row_number"
         else:
             position = "rowNumberInAllBlocks()"
+        if nullable:
+            position = f"toNullable({position})"
         return (
             f"(SELECT *, {position} AS {name} "
             f"FROM {self.to_sql(quote_char)} SETTINGS {', '.join(settings)})"

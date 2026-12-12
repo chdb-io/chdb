@@ -2458,45 +2458,32 @@ class DataStore(PandasCompatMixin):
         if df is None and (self._table_function or self.table_name):
             if self._executor is None:
                 self.connect()
-            # Load raw data - include JOINs if present
-            if self._table_function:
-                table_sql = (
-                    self._table_function.to_sql()
-                    if self._joins
-                    else self._source_read_sql()
-                )
-            else:
-                table_sql = f"{self.quote_char}{self.table_name}{self.quote_char}"
-
-            # Build FROM clause with optional alias for joins
             if self._joins:
-                alias = self._get_table_alias()
-                from_clause = (
-                    f"{table_sql} AS {self.quote_char}{alias}{self.quote_char}"
+                # The JOIN as a SQL step with no lazy ops reads it, with its
+                # rows in pandas merge order
+                from .query_planner import QueryPlan
+
+                build_result = SQLExecutionEngine(self).build_sql_from_plan(
+                    QueryPlan(has_sql_source=True), self.schema()
                 )
+                load_sql = build_result.sql
+                if not build_result.has_settings:
+                    load_sql = self._append_format_settings(load_sql)
             else:
-                from_clause = table_sql
-
-            load_sql = f"SELECT * FROM {from_clause}"
-
-            # Add JOIN clauses if present
-            if self._joins:
-                sql_engine = SQLExecutionEngine(self)
-                for other_ds, join_type, join_condition in self._joins:
-                    join_clause = sql_engine._build_join_clause(
-                        other_ds, join_type, join_condition
-                    )
-                    load_sql = f"{load_sql} {join_clause}"
-
-            # Append format settings if present
-            if self._format_settings:
-                settings_parts = []
-                for key, value in self._format_settings.items():
-                    if isinstance(value, str):
-                        settings_parts.append(f"{key}='{value}'")
-                    else:
-                        settings_parts.append(f"{key}={value}")
-                load_sql = f"{load_sql} SETTINGS {', '.join(settings_parts)}"
+                if self._table_function:
+                    from_clause = self._source_read_sql()
+                else:
+                    from_clause = f"{self.quote_char}{self.table_name}{self.quote_char}"
+                load_sql = f"SELECT * FROM {from_clause}"
+                # Append format settings if present
+                if self._format_settings:
+                    settings_parts = []
+                    for key, value in self._format_settings.items():
+                        if isinstance(value, str):
+                            settings_parts.append(f"{key}='{value}'")
+                        else:
+                            settings_parts.append(f"{key}={value}")
+                    load_sql = f"{load_sql} SETTINGS {', '.join(settings_parts)}"
             self._logger.debug("  Load SQL for Pandas: %s", load_sql)
             result = self._executor.execute(load_sql)
             df = self._match_outer_join_dtypes(result.to_df())
@@ -2689,10 +2676,12 @@ class DataStore(PandasCompatMixin):
         """
         SQL of the lazy-op plan's first step against the source, built as
         ``_execute()`` builds it (identifiers quoted with ``quote_char``,
-        default this DataStore's); None without a SQL source or lazy ops, or
-        when the first step runs in pandas.
+        default this DataStore's); None without a SQL source, with neither
+        lazy ops nor JOINs, or when the first step runs in pandas.
         """
-        if not (self._table_function or self.table_name) or not self._lazy_ops:
+        if not (self._table_function or self.table_name) or not (
+            self._lazy_ops or self._joins
+        ):
             return None
 
         # Use QueryPlanner segmented planning (same as _execute). This
@@ -4431,7 +4420,7 @@ class DataStore(PandasCompatMixin):
                 sql=sql,
                 has_settings=bool(self._format_settings),
             )
-        if not self._lazy_ops:
+        if not self._lazy_ops and not self._joins:
             # Plain ``SELECT * FROM source`` — fully pushable, no aliases. The
             # flat SQL already carries the format settings.
             return SQLBuildResult(
