@@ -546,7 +546,7 @@ class TestBenchmarkScenarios:
         n = 100000
         df = pd.DataFrame(
             {
-                'int_col': np.random.randint(0, 1000, n),
+                'int_col': np.random.randint(0, 1000, n, dtype=np.int64),
                 'float_col': np.random.uniform(0, 1000, n),
                 'category': np.random.choice(['cat1', 'cat2', 'cat3', 'cat4', 'cat5'], n),
             }
@@ -619,7 +619,7 @@ class TestBenchmarkScenarios:
         n = 100000
         df = pd.DataFrame(
             {
-                'int_col': np.random.randint(0, 1000, n),
+                'int_col': np.random.randint(0, 1000, n, dtype=np.int64),
                 'float_col': np.random.uniform(0, 1000, n),
                 'category': np.random.choice(['cat1', 'cat2', 'cat3', 'cat4', 'cat5'], n),
             }

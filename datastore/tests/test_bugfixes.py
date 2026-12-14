@@ -163,7 +163,7 @@ class TestDataStoreRunSql:
         result = DataStore.run_sql(
             f"""
             SELECT name, age * 2 as doubled
-            FROM file('{csv_path}', 'CSVWithNames')
+            FROM file('{csv_path.as_posix()}', 'CSVWithNames')
         """
         )
 
@@ -179,7 +179,7 @@ class TestDataStoreRunSql:
 
         result = DataStore.run_sql(
             f"""
-            SELECT name FROM file('{csv_path}', 'CSVWithNames')
+            SELECT name FROM file('{csv_path.as_posix()}', 'CSVWithNames')
             WHERE age > 26
         """
         )
@@ -195,7 +195,7 @@ class TestDataStoreRunSql:
         result = DataStore.run_sql(
             f"""
             SELECT city, SUM(value) as total
-            FROM file('{csv_path}', 'CSVWithNames')
+            FROM file('{csv_path.as_posix()}', 'CSVWithNames')
             GROUP BY city
             ORDER BY city
         """

@@ -833,7 +833,7 @@ class TestSQLPushdownOptimizations(unittest.TestCase):
                 'score': [i * 0.5 for i in range(100)],
             }
         )
-        cls.parquet_path = '/tmp/test_sql_pushdown.parquet'
+        cls.parquet_path = os.path.join(tempfile.gettempdir(), 'test_sql_pushdown.parquet')
         cls.df.to_parquet(cls.parquet_path)
 
     def test_column_selection_uses_lazy_relational_op(self):
@@ -1083,7 +1083,7 @@ class TestSQLPushdownOptimizations(unittest.TestCase):
                 'float_col': [1.5, 2.5, 3.5, 4.5, 5.5, 6.5],
             }
         )
-        test_parquet = '/tmp/test_multi_col_agg.parquet'
+        test_parquet = os.path.join(tempfile.gettempdir(), 'test_multi_col_agg.parquet')
         test_df.to_parquet(test_parquet)
 
         try:
@@ -1122,8 +1122,6 @@ class TestSQLPushdownOptimizations(unittest.TestCase):
                         ds_values[cat], pd_values[cat], err_msg=f"Mismatch for {col} in category {cat}"
                     )
         finally:
-            import os
-
             if os.path.exists(test_parquet):
                 os.remove(test_parquet)
 
@@ -1161,7 +1159,7 @@ class TestLazySeriesDataFrameCompat(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.test_df = pd.DataFrame({'category': ['A', 'A', 'B', 'B', 'C', 'C'], 'value': [10, 20, 30, 40, 50, 60]})
-        cls.parquet_path = '/tmp/test_lazy_series_df_compat.parquet'
+        cls.parquet_path = os.path.join(tempfile.gettempdir(), 'test_lazy_series_df_compat.parquet')
         cls.test_df.to_parquet(cls.parquet_path)
 
     @classmethod
@@ -1231,7 +1229,7 @@ class TestGroupByAggMultiIndexColumns(unittest.TestCase):
                 'float_col': [1.5, 2.5, 3.5, 4.5, 5.5, 6.5],
             }
         )
-        cls.parquet_path = '/tmp/test_groupby_multiindex.parquet'
+        cls.parquet_path = os.path.join(tempfile.gettempdir(), 'test_groupby_multiindex.parquet')
         cls.test_df.to_parquet(cls.parquet_path)
 
     @classmethod
@@ -1322,7 +1320,7 @@ class TestSortStability(unittest.TestCase):
                 'str_col': ['A', 'B', 'C'] * 33 + ['A'],
             }
         )
-        cls.parquet_path = '/tmp/test_sort_stability.parquet'
+        cls.parquet_path = os.path.join(tempfile.gettempdir(), 'test_sort_stability.parquet')
         cls.test_df.to_parquet(cls.parquet_path)
 
     @classmethod

@@ -333,7 +333,7 @@ class TestChdbSettingsDataStoreInternal:
 
             set_chdb_setting('memory_worker_correct_memory_tracker', 0)
 
-            ds = DataStore("file", path="{csv_path}")
+            ds = DataStore("file", path={str(csv_path)!r})
             pd_result = pd.DataFrame({{'a': [10, 20], 'b': [30, 40]}})
 
             assert list(ds['a']) == list(pd_result['a'])

@@ -109,6 +109,9 @@ class TestToCSVChains:
                     with open(f_pd.name) as f1, open(f_ds.name) as f2:
                         assert f1.read() == f2.read()
                 finally:
+                    # Windows cannot delete a file that is still open
+                    f_pd.close()
+                    f_ds.close()
                     os.unlink(f_pd.name)
                     os.unlink(f_ds.name)
 
@@ -216,6 +219,9 @@ class TestToParquetChains:
 
                     pd.testing.assert_frame_equal(pd_read, ds_read)
                 finally:
+                    # Windows cannot delete a file that is still open
+                    f_pd.close()
+                    f_ds.close()
                     os.unlink(f_pd.name)
                     os.unlink(f_ds.name)
 
@@ -235,6 +241,9 @@ class TestToParquetChains:
 
                     pd.testing.assert_frame_equal(pd_read, ds_read)
                 finally:
+                    # Windows cannot delete a file that is still open
+                    f_pd.close()
+                    f_ds.close()
                     os.unlink(f_pd.name)
                     os.unlink(f_ds.name)
 
@@ -254,6 +263,9 @@ class TestToParquetChains:
 
                     pd.testing.assert_frame_equal(pd_read, ds_read)
                 finally:
+                    # Windows cannot delete a file that is still open
+                    f_pd.close()
+                    f_ds.close()
                     os.unlink(f_pd.name)
                     os.unlink(f_ds.name)
 
