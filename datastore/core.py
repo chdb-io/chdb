@@ -2892,6 +2892,12 @@ class DataStore(PandasCompatMixin):
         if format and format.lower().startswith(("csv", "tsv", "tabseparated")):
             ds._format_settings["input_format_try_infer_exponent_floats"] = 1
 
+        # TSV files written on Windows end their lines with \r\n, which ClickHouse's
+        # TSV reader rejects by default while pandas reads both; with this setting it
+        # takes \r\n and \n alike
+        if format and format.lower().startswith(("tsv", "tabseparated")):
+            ds._format_settings["input_format_tsv_crlf_end_of_line"] = 1
+
         return ds
 
     @classmethod
