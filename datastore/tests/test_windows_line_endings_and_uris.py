@@ -41,13 +41,13 @@ def test_tsv_line_endings(tmp_path, read, newline):
     ],
 )
 def test_windows_file_uri(monkeypatch, uri, path):
-    monkeypatch.setattr(uri_parser.os, "name", "nt")
+    monkeypatch.setattr(uri_parser, "_windows_paths", lambda: True)
 
     assert uri_parser.parse_uri(uri) == ("file", {"path": path, "format": "CSVWithNames"})
 
 
 def test_posix_file_uri_unchanged(monkeypatch):
-    monkeypatch.setattr(uri_parser.os, "name", "posix")
+    monkeypatch.setattr(uri_parser, "_windows_paths", lambda: False)
 
     assert uri_parser.parse_uri("file:///C:/data/x.csv")[1]["path"] == "/C:/data/x.csv"
 

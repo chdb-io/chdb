@@ -142,11 +142,17 @@ def _parse_file_path(path: str) -> Tuple[str, Dict[str, Any]]:
     return "file", kwargs
 
 
+def _windows_paths() -> bool:
+    """Whether file URIs name Windows drive paths. A function, so that tests can switch it
+    without patching os.name, which pathlib and pytest read too."""
+    return os.name == "nt"
+
+
 def _parse_file_uri(parsed) -> Tuple[str, Dict[str, Any]]:
     """Parse file:// URI."""
     # file:///path/to/file -> /path/to/file
     path = unquote(parsed.path)
-    if os.name == "nt":
+    if _windows_paths():
         netloc = unquote(parsed.netloc)
         if re.match(r"[A-Za-z]:", netloc):
             # file://C:/data.csv or f"file://{path}" with a Windows path: the
