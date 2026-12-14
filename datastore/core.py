@@ -487,6 +487,22 @@ def _projected_null_kinds(fields, kinds: Dict[str, bool]) -> Dict[str, bool]:
 _CLICKHOUSE_SOURCE_TYPES = frozenset({"clickhouse", "remote", "remotesecure"})
 
 
+def _reads_tsv_crlf(path, format) -> bool:
+    """Whether a file source should read \\r\\n line ends as \\n.
+
+    TSV files written in text mode on Windows end their lines with \\r\\n, which
+    ClickHouse's TSV reader rejects unless input_format_tsv_crlf_end_of_line is set,
+    while pandas reads both. The raw TSV formats ignore that setting and would keep
+    the \\r in the last column, so they are left to fail as before.
+    """
+    if not format and isinstance(path, str):
+        from .uri_parser import _infer_format_from_path
+
+        format = _infer_format_from_path(path)
+    name = (format or "").lower()
+    return name.startswith(("tsv", "tabseparated")) and "raw" not in name
+
+
 class DataStore(PandasCompatMixin):
     """
     DataStore - Pandas-like data manipulation with SQL generation.
@@ -779,6 +795,15 @@ class DataStore(PandasCompatMixin):
                 # If table function creation fails, it might be a regular table
                 # We'll treat it as a regular table and table_function remains None
                 pass
+
+        # Here rather than in from_file, so that DataStore("x.tsv"), DataStore("file", ...)
+        # and DataStore.uri() read Windows line ends too
+        if (
+            source
+            and source.lower() == "file"
+            and _reads_tsv_crlf(kwargs.get("path"), kwargs.get("format"))
+        ):
+            self._format_settings["input_format_tsv_crlf_end_of_line"] = 1
 
         # Query state
         self._select_fields: List[Expression] = []

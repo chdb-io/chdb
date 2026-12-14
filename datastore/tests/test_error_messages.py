@@ -1,6 +1,7 @@
 """
 Tests for improved error messages in DataStore
 """
+import sys
 import pytest
 import pandas as pd
 
@@ -546,8 +547,13 @@ class TestRealErrorTranslationIntegration:
         with pytest.raises((ConnectionError, ExecutionError)) as exc_info:
             ds.connect()
 
-        error_msg = str(exc_info.value)
-        assert "connection refused" in error_msg.lower() or "server is running" in error_msg.lower()
+        error_msg = str(exc_info.value).lower()
+        expected = ["connection refused", "server is running"]
+        if sys.platform == "win32":
+            # Windows retries a refused connection for about 2 s, longer than the engine's
+            # connect timeout, so a closed local port surfaces as a timeout there.
+            expected.append("timed out")
+        assert any(text in error_msg for text in expected), error_msg
 
     def test_syntax_error_real(self):
         """Real SQL syntax error should include position info."""
