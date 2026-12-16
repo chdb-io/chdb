@@ -29,8 +29,17 @@ class TestConcatWithLazyChains:
 
     @pytest.mark.parametrize("concat_api", ["module", "datastore"])
     @pytest.mark.parametrize("sort", [False, True])
-    def test_concat_sort_with_ignore_index(self, concat_api, sort):
-        frames = [pd.DataFrame({"z": [1]}, index=[10]), pd.DataFrame({"a": [2]}, index=[20])]
+    @pytest.mark.parametrize(
+        "data",
+        [
+            [{"z": [1]}, {"a": [2]}],
+            # Same columns in both frames: pandas still sorts them
+            [{"z": [1], "a": [2]}, {"z": [3], "a": [4]}],
+        ],
+        ids=["different_columns", "same_columns"],
+    )
+    def test_concat_sort_with_ignore_index(self, concat_api, sort, data):
+        frames = [pd.DataFrame(d, index=[10 * (i + 1)]) for i, d in enumerate(data)]
         stores = [ds.DataStore(frame) for frame in frames]
         concat = ds.concat if concat_api == "module" else stores[0].concat
 
