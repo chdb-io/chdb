@@ -4352,7 +4352,7 @@ class DataStore(PandasCompatMixin):
             >>> ds = DataStore.from_file("data.parquet")
             >>> tbl = ds.filter(ds.age > 18).to_arrow()
             >>> import polars as pl
-            >>> pl.from_arrow(ds)          # zero-copy, no glue code
+            >>> pl.DataFrame(ds)           # zero-copy, no glue code
         """
         import pyarrow as pa
 
