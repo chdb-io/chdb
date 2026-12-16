@@ -140,6 +140,16 @@ def _columns(table: str, db: str = DATABASE, srv: _Server = SOURCE):
     return list(zip(df["name"], df["type"]))
 
 
+def _staging_tables(db: str = DATABASE, srv: _Server = SOURCE) -> list:
+    """Names of leftover replace staging tables in ``db``."""
+    sql = (
+        f"SELECT name FROM remote('{srv.host}', 'system', 'tables', "
+        f"'{srv.user}', '{srv.password}') "
+        f"WHERE database = '{db}' AND startsWith(name, '_tmp_replace_')"
+    )
+    return list(_q(sql)["name"])
+
+
 def _assert_written(table: str, expected: pd.DataFrame, key: list) -> None:
     """Compare a written table with its pandas mirror. A table has no row
     order, so both sides are ordered by ``key``, which must be unique."""
@@ -580,12 +590,10 @@ class TestToClickHouseDataFrameUpload:
         finally:
             _drop(target)
 
-    def test_replace_dataframe_path_refuses_to_overwrite_existing(
-        self, source_table
-    ):
-        """Pandas-only pipeline + replace + target present → no atomic path
-        available, so we refuse rather than risk a non-atomic DROP+CREATE
-        window."""
+    def test_replace_dataframe_path_swaps_existing_target(self, source_table):
+        """Pandas-only pipeline + replace + target present → the rows go into
+        a staging table that EXCHANGE TABLES swaps in, so the target takes the
+        pipeline's schema and rows and no staging table is left behind."""
         target = "wb_df_replace_existing"
         _drop(target)
         try:
@@ -593,16 +601,104 @@ class TestToClickHouseDataFrameUpload:
                 f'CREATE TABLE "{DATABASE}"."{target}" (a Int64) '
                 f"ENGINE = MergeTree() ORDER BY a"
             )
+            _ddl(f'INSERT INTO "{DATABASE}"."{target}" VALUES (1)')
             ds = _make_ds(source_table)
-            with pytest.raises(QueryError,
-                               match="Cannot atomically replace"):
+            (ds.transform(lambda df: df.assign(extra=1))
+             ).to_clickhouse(
+                f"{DATABASE}.{target}", if_exists="replace",
+                engine="MergeTree()", order_by="city",
+            )
+            source = _select_all(source_table, order_by="city, amount")
+            _assert_written(target, source.assign(extra=1), ["city", "amount"])
+            assert _staging_tables() == []
+        finally:
+            _drop(target)
+
+    def test_replace_existing_target_with_apply_column(self, source_table):
+        """#724: a column computed by Series.apply(lambda) has to be
+        materialized locally; replace still overwrites an existing target."""
+        target = "wb_df_replace_apply"
+        _drop(target)
+        try:
+            ds = _make_ds(source_table)
+            ds.filter(ds["status"] == "pending").to_clickhouse(
+                f"{DATABASE}.{target}", order_by="city",
+            )
+            ds = _make_ds(source_table)
+            ds["extra"] = ds["amount"].apply(lambda v: v + 1)
+            assert not ds._is_fully_sql_pushable()
+            ds.to_clickhouse(
+                f"{DATABASE}.{target}", if_exists="replace", order_by="city",
+            )
+            expected = _select_all(source_table, order_by="city, amount")
+            expected["extra"] = expected["amount"].apply(lambda v: v + 1)
+            _assert_written(target, expected, ["city", "amount"])
+            assert _staging_tables() == []
+        finally:
+            _drop(target)
+
+    def test_replace_failed_upload_leaves_target_unchanged(
+        self, source_table, monkeypatch
+    ):
+        """A failure before the swap must not touch the existing target, and
+        the staging table is dropped."""
+        target = "wb_df_replace_failed_upload"
+        _drop(target)
+        try:
+            ds = _make_ds(source_table)
+            ds.filter(ds["status"] == "pending").to_clickhouse(
+                f"{DATABASE}.{target}", order_by="city",
+            )
+            before = _select_all(target, order_by="city, amount")
+
+            def fail_upload(*args, **kwargs):
+                raise ExecutionError("upload failed")
+
+            monkeypatch.setattr(
+                DataStore, "_insert_dataframe_to_remote", fail_upload,
+            )
+            ds = _make_ds(source_table)
+            with pytest.raises(ExecutionError, match="upload failed"):
                 (ds.transform(lambda df: df.assign(extra=1))
                  ).to_clickhouse(
                     f"{DATABASE}.{target}", if_exists="replace",
-                    engine="MergeTree()", order_by="city",
+                    order_by="city",
                 )
+            monkeypatch.undo()
+            assert_frame_equal(_select_all(target, order_by="city, amount"), before)
+            assert _staging_tables() == []
         finally:
             _drop(target)
+
+    def test_replace_existing_target_in_non_atomic_database_refused(
+        self, source_table
+    ):
+        """EXCHANGE TABLES needs an Atomic database. Elsewhere the replace is
+        refused, the target keeps its rows and the staging table is dropped."""
+        db = f"{DATABASE}_wb_memory"
+        target = "wb_df_replace_non_atomic"
+        try:
+            _ddl(f'CREATE DATABASE IF NOT EXISTS "{db}" ENGINE = Memory')
+        except Exception as e:
+            pytest.skip(f"Cannot create a Memory database: {e}")
+        try:
+            _ddl(
+                f'CREATE TABLE "{db}"."{target}" (a Int64) '
+                f"ENGINE = MergeTree() ORDER BY a"
+            )
+            _ddl(f'INSERT INTO "{db}"."{target}" VALUES (1)')
+            ds = _make_ds(source_table)
+            with pytest.raises(QueryError, match="Cannot atomically replace"):
+                (ds.transform(lambda df: df.assign(extra=1))
+                 ).to_clickhouse(
+                    f"{db}.{target}", if_exists="replace", order_by="city",
+                )
+            assert_frame_equal(
+                _select_all(target, db=db), pd.DataFrame({"a": [1]}),
+            )
+            assert _staging_tables(db) == []
+        finally:
+            _ddl(f'DROP DATABASE IF EXISTS "{db}"')
 
     def test_append_dataframe_path_to_existing(self, source_table):
         target = "wb_df_append"
@@ -872,9 +968,9 @@ class TestMultiStagePipeline:
             _drop_view(mv)
             _drop(target)
 
-    def test_replace_existing_target_refused_and_left_unchanged(self, source_table):
-        """The upload path cannot replace atomically, so an existing target
-        must be refused and keep its rows rather than get a partial write."""
+    def test_replace_existing_target_matches_pandas(self, source_table):
+        """The upload path replaces an existing target through a staging
+        table, so the target ends up with exactly the pipeline's result."""
         target = "wb_multi_stage_existing"
         _drop(target)
         try:
@@ -882,15 +978,12 @@ class TestMultiStagePipeline:
             ds.filter(ds["status"] == "pending").to_clickhouse(
                 f"{DATABASE}.{target}"
             )
-            before = _select_all(target, order_by="city, amount")
-            with pytest.raises(QueryError, match="Cannot atomically replace"):
-                _sql_filter_then_dependent_assignment(
-                    _make_ds(source_table)
-                ).to_clickhouse(f"{DATABASE}.{target}", if_exists="replace")
-            assert_frame_equal(_select_all(target, order_by="city, amount"), before)
-            assert {name for name, _ in _columns(target)} == {
-                "city", "amount", "status",
-            }
+            source = _select_all(source_table, order_by="city, amount")
+            expected = _dependent_assignment(source[source["amount"] > 150].copy())
+            _sql_filter_then_dependent_assignment(
+                _make_ds(source_table)
+            ).to_clickhouse(f"{DATABASE}.{target}", if_exists="replace")
+            _assert_written(target, expected, ["city", "amount"])
         finally:
             _drop(target)
 
@@ -1160,18 +1253,20 @@ class TestToClickHouseLocalDataFrame:
                 f"{DATABASE}.{target}",
                 host=HOST, user=USER, password=PASSWORD, order_by="city",
             )
+            ds = DataStore(_local_df())
             with pytest.raises(ExecutionError, match="already exists"):
-                DataStore(_local_df()).to_clickhouse(
+                ds.to_clickhouse(
                     f"{DATABASE}.{target}",
                     host=HOST, user=USER, password=PASSWORD, order_by="city",
                 )
+            assert ds.source_type == "dataframe"   # restored after exception
         finally:
             _drop(target)
 
-    def test_replace_new_creates_then_refuses_existing(self):
+    def test_replace_new_creates_then_swaps_existing(self):
         """replace + target absent → create+insert; replace + target present →
-        the non-atomic upload path refuses rather than risk a data-loss window,
-        and the temporary source_type override is restored after the raise."""
+        upload into a staging table and swap it in. The temporary source_type
+        override is restored afterwards."""
         target = "wb_localdf_replace"
         _drop(target)
         try:
@@ -1184,14 +1279,15 @@ class TestToClickHouseLocalDataFrame:
             assert list(got["city"]) == ["Beijing", "Guangzhou", "Shanghai"]
             assert list(got["amount"]) == [100.0, 400.0, 300.0]
 
-            ds = DataStore(_local_df())
-            with pytest.raises(QueryError, match="Cannot atomically replace"):
-                ds.to_clickhouse(
-                    f"{DATABASE}.{target}", if_exists="replace",
-                    host=HOST, user=USER, password=PASSWORD, order_by="city",
-                )
-            assert ds.source_type == "dataframe"   # restored after exception
-            assert _count(target) == 3             # original data untouched
+            replacement = _local_df().assign(amount=lambda d: d["amount"] * 2)
+            ds = DataStore(replacement)
+            ds.to_clickhouse(
+                f"{DATABASE}.{target}", if_exists="replace",
+                host=HOST, user=USER, password=PASSWORD, order_by="city",
+            )
+            assert ds.source_type == "dataframe"
+            _assert_written(target, replacement, ["city"])
+            assert _staging_tables() == []
         finally:
             _drop(target)
 
@@ -2085,7 +2181,7 @@ class TestCrossServerToClickHouse:
         finally:
             self._drop_target(target)
 
-    def test_replace_dataframe_path_refuses_existing_target(self, source_table):
+    def test_replace_dataframe_path_swaps_existing_target(self, source_table):
         target = "wb_cs_replace_df_existing"
         self._drop_target(target)
         try:
@@ -2094,15 +2190,19 @@ class TestCrossServerToClickHouse:
                 f"ENGINE = MergeTree() ORDER BY a", srv=TARGET,
             )
             ds = _make_ds(source_table)
-            with pytest.raises(QueryError, match="Cannot atomically replace"):
-                (ds.transform(lambda df: df.assign(extra=1))
-                 ).to_clickhouse(
-                    f"{TARGET.database}.{target}",
-                    if_exists="replace",
-                    engine="MergeTree()", order_by="city",
-                    host=TARGET.host, user=TARGET.user,
-                    password=TARGET.password,
-                )
+            (ds.transform(lambda df: df.assign(extra=1))
+             ).to_clickhouse(
+                f"{TARGET.database}.{target}",
+                if_exists="replace",
+                engine="MergeTree()", order_by="city",
+                host=TARGET.host, user=TARGET.user,
+                password=TARGET.password,
+            )
+            assert _count(target, db=TARGET.database, srv=TARGET) == 7
+            assert "extra" in dict(
+                _columns(target, db=TARGET.database, srv=TARGET)
+            )
+            assert _staging_tables(TARGET.database, srv=TARGET) == []
         finally:
             self._drop_target(target)
 
