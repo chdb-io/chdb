@@ -243,7 +243,7 @@ class TestRoundTrip:
     def test_polars_roundtrip(self, parquet_path):
         pl = pytest.importorskip("polars")
         ds = DataStore.from_file(parquet_path)
-        back = DataStore.from_arrow(pl.from_arrow(ds))
+        back = DataStore.from_arrow(pl.DataFrame(ds))
         assert back.to_df()["id"].tolist() == [1, 2, 3, 4, 5]
 
 
