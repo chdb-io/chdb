@@ -1,0 +1,18 @@
+# Plumber settings for .github/workflows/plumber.yml. Every control not
+# listed here keeps Plumber's default.
+extends: plumber:default
+version: "2.0"
+
+github:
+  controls:
+    # Two repository settings that no pull request can change. Delete
+    # each block once its setting is in place.
+    #
+    # Release tags: on until a tag ruleset restricts creating, moving
+    # and deleting tags.
+    tagMustBeProtected:
+      enabled: false
+    # Release branches: on until release/chdb-core-26.11-polars, merged
+    # in #805, is deleted or protected.
+    branchMustBeProtected:
+      enabled: false
