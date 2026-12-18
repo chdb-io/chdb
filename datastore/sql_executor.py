@@ -714,6 +714,10 @@ def build_groupby_select_fields(
 # are read into; a source column of that name gets a numbered variant.
 ROW_LABEL_BASE = "__row_label__"
 
+# Base name of the hidden columns a SQL JOIN reads each side's row
+# positions into, to order the joined rows as pandas merge does.
+JOIN_POSITION_BASE = "__join_pos__"
+
 # Ops after which the rows are not a contiguous run of the source in
 # source order, so pandas' labels are their source positions.
 _ROW_SELECTING_OPS = ("WHERE", "ORDER BY")
@@ -764,6 +768,56 @@ def _plan_sorts(plan) -> bool:
         isinstance(op, LazyRelationalOp) and op.op_type == "ORDER BY"
         for op in _plan_ops(plan)
     )
+
+
+_INTEGER_TYPE = re.compile(r"(U?)Int(8|16|32|64)")
+
+
+def _outer_key_cast(left_type: str, right_type: str) -> Optional[str]:
+    """
+    The function that gives two JOIN key columns of these ClickHouse types
+    a common type, so ``if()`` can pick between them: "" when they have one,
+    ``toInt128`` for integers that only a wider type holds both of (Int64
+    and UInt64), None for other types (``if()`` over them is a Variant,
+    which ORDER BY rejects).
+    """
+    types = []
+    for ch_type in (left_type, right_type):
+        ch_type = ch_type.strip()
+        for wrapper in ("LowCardinality(", "Nullable("):
+            if ch_type.startswith(wrapper) and ch_type.endswith(")"):
+                ch_type = ch_type[len(wrapper) : -1]
+        types.append(ch_type)
+    if types[0] == types[1] or all(t.startswith("Float") for t in types):
+        return ""
+    ints = [_INTEGER_TYPE.fullmatch(t) for t in types]
+    if not all(ints):
+        return None
+    if ints[0].group(1) == ints[1].group(1):
+        return ""
+    signed, unsigned = sorted(ints, key=lambda m: bool(m.group(1)))
+    # ClickHouse widens to a signed type twice the unsigned one's size
+    if max(int(signed.group(2)), 2 * int(unsigned.group(2))) <= 64:
+        return ""
+    return "toInt128"
+
+
+@dataclass
+class JoinPositions:
+    """
+    Each side of a SQL JOIN read with its row positions, and the ORDER BY
+    that puts the joined rows in pandas merge order
+    (``SQLExecutionEngine._join_positions``).
+    """
+
+    # Hidden position column of the left source, then of each JOIN operand
+    columns: List[str]
+    # The FROM source, then each JOIN source, reading it with that column
+    sources: List[str]
+    # ORDER BY terms
+    order: List[str]
+    # Settings the query reading the sources needs at its top level
+    settings: List[str]
 
 
 @dataclass
@@ -838,6 +892,11 @@ class SQLExecutionEngine:
         self.position_column: Optional[str] = None
         # Read a file source with its rows in file order
         self.ordered_read = False
+        # The sides of the SQL JOINs read with their row positions, when the
+        # SQL orders the joined rows by them (see _join_positions)
+        self.join_positions: Optional[JoinPositions] = None
+        # The source's columns, while build_sql_from_plan runs
+        self._build_schema: Dict[str, str] = {}
         # The SQL reads a DataFrame (Python(__df__)), whose rows' positions
         # are its virtual _row_id column
         self.reads_dataframe = False
@@ -1443,6 +1502,7 @@ class SQLExecutionEngine:
         DISTINCT, HAVING, stable-sort subqueries and the standard clause
         layout.
         """
+        self.join_positions = None
         needs_row_order = (
             clauses.needs_row_order(has_groupby=groupby_agg_op is not None)
             and not self.source_preserves_row_order()
@@ -1488,6 +1548,21 @@ class SQLExecutionEngine:
         ):
             effective_orderby = [("__rowNumberInAllBlocks__", True)]
 
+        # Row-wise JOIN results take pandas merge order, unless sorted
+        if (
+            self.ds._joins
+            and not clauses.orderby_fields
+            and not groupby_fields
+            and groupby_agg_op is None
+            and effective_having is None
+            and not self._distinct_all()
+            and not self._distinct_subset()
+            and not any(window_reads_row_number(f) for f in select_fields)
+        ):
+            self.join_positions = self._join_positions()
+            if self.join_positions is not None:
+                effective_orderby = []
+
         # When DISTINCT is active, don't use include_star because it would
         # expand * to all source columns (defeating column selection +
         # DISTINCT). Column assignments are already in select_fields.
@@ -1504,6 +1579,7 @@ class SQLExecutionEngine:
             groupby_fields=groupby_fields,
             having_condition=effective_having,
             include_star=use_include_star,
+            join_positions=self.join_positions,
         )
 
     def _render_wrapper_layer_sql(
@@ -1690,9 +1766,13 @@ class SQLExecutionEngine:
         return " ".join(parts)
 
     def _build_join_clause(
-        self, other_ds: "DataStore", join_type, join_condition
+        self,
+        other_ds: "DataStore",
+        join_type,
+        join_condition,
+        source: Optional[str] = None,
     ) -> str:
-        """Build a JOIN clause."""
+        """Build a JOIN clause; ``source`` replaces the joined table's SQL."""
         from .enums import JoinType
 
         # Generate JOIN keyword
@@ -1705,10 +1785,14 @@ class SQLExecutionEngine:
             join_clause = "JOIN"
 
         # Handle subquery joins
-        if hasattr(other_ds, "_is_subquery") and other_ds._is_subquery:
+        if source is None and hasattr(other_ds, "_is_subquery") and other_ds._is_subquery:
             other_table = other_ds.to_sql(quote_char=self.quote_char, as_subquery=True)
-        elif hasattr(other_ds, "_table_function") and other_ds._table_function:
-            table_func_sql = other_ds._table_function.to_sql(quote_char=self.quote_char)
+        elif source is not None or (
+            hasattr(other_ds, "_table_function") and other_ds._table_function
+        ):
+            table_func_sql = source or other_ds._table_function.to_sql(
+                quote_char=self.quote_char
+            )
             alias = other_ds._get_table_alias()
             other_table = (
                 f"{table_func_sql} AS {format_identifier(alias, self.quote_char)}"
@@ -2063,6 +2147,7 @@ class SQLExecutionEngine:
             and not is_performance_mode()
             and not _plan_aggregates(plan)
         )
+        self._build_schema = schema
         column = self._position_column_for(schema)
         labelled = column is not None and _plan_keeps_source_rows(plan, self.ds)
         self.position_column = column if labelled else None
@@ -2081,6 +2166,8 @@ class SQLExecutionEngine:
             self._add_query_settings(
                 result, self.ds._table_function.row_position_query_settings()
             )
+        if self.join_positions is not None:
+            self._add_query_settings(result, self.join_positions.settings)
         # A subquery source or JOIN operand may need settings at the top level
         self._add_query_settings(
             result,
@@ -2121,6 +2208,166 @@ class SQLExecutionEngine:
         ):
             return None
         return unique_name(ROW_LABEL_BASE, set(schema))
+
+    def _join_positions(self) -> Optional[JoinPositions]:
+        """
+        Read each side of the SQL JOINs with its row positions, to order the
+        joined rows as pandas merge does: an inner or left join by the left
+        rows, then the right rows; a right join by the right rows, then the
+        left rows; an outer join by its keys (pandas sorts them), then the
+        left rows, then the right rows. A JOIN's left rows are the rows of
+        the source and the JOINs before it, in their order.
+
+        None in performance mode, and when a side has no row positions
+        (``TableFunction.has_row_positions``: a subquery, a glob, a
+        database) or an outer join has no keys to sort by
+        (``_outer_join_keys``); the rows then come in the order the engine
+        returns them, which for large files varies between runs.
+        """
+        from .config import is_performance_mode
+
+        if is_performance_mode():
+            return None
+        sides = [self.ds] + [other for other, _, _ in self.ds._joins]
+        schemas = []
+        for i, ds in enumerate(sides):
+            table_function = ds._table_function
+            if table_function is None or getattr(ds, "_is_subquery", False):
+                return None
+            try:
+                schema = dict(self._build_schema) if i == 0 else dict(ds.schema())
+            except Exception:
+                return None
+            if not schema or not table_function.has_row_positions(list(schema)):
+                return None
+            schemas.append(schema)
+
+        taken = {c for schema in schemas for c in schema}
+        names = [unique_name(JOIN_POSITION_BASE, taken) for _ in sides]
+        positions = [format_identifier(n, self.quote_char) for n in names]
+        order = [positions[0]]
+        for i, (_, join_type, condition) in enumerate(self.ds._joins, 1):
+            how = join_type.pandas_how
+            if how in ("inner", "left"):
+                order = order + [positions[i]]
+            elif how == "right":
+                order = [positions[i]] + order
+            elif how == "outer":
+                keys = self._outer_join_keys(i, condition, sides, schemas, positions)
+                if keys is None:
+                    return None
+                order = keys + order + [positions[i]]
+            else:
+                return None
+
+        settings = []
+        for ds in sides:
+            settings.extend(ds._table_function.row_position_query_settings())
+        return JoinPositions(
+            columns=names,
+            sources=[
+                ds._table_function.row_position_source(
+                    name, self.quote_char, nullable=True
+                )
+                for ds, name in zip(sides, names)
+            ],
+            order=order,
+            settings=settings,
+        )
+
+    def _outer_join_keys(
+        self,
+        i: int,
+        condition,
+        sides: List["DataStore"],
+        schemas: List[Dict[str, str]],
+        positions: List[str],
+    ) -> Optional[List[str]]:
+        """
+        SQL for the keys of the ``i``-th JOIN, an outer join, to sort its
+        rows by: per key, the left column where the row has a left side,
+        else the right column. A USING column's left column is that of the
+        first side before the JOIN that has the column and a row there; for
+        ``left.a = right.b`` pairs it is ``left.a``. The columns are named
+        with their table's alias, so a result column of the key's name
+        (``assign(k=...)``) doesn't take their place in ORDER BY.
+
+        None for any other condition, when two sides share an alias, and for
+        a pair of columns without a common type (``_outer_key_cast``).
+        """
+        aliases = [ds._get_table_alias() for ds in sides[: i + 1]]
+        if len(set(aliases)) != len(aliases):
+            return None
+
+        def column(name, side):
+            return Field(name, table=aliases[side]).to_sql(quote_char=self.quote_char)
+
+        if isinstance(condition, tuple) and condition[0] == "USING":
+            # USING gives the key columns of both sides a common type
+            keys = []
+            for name in condition[1]:
+                branches = [
+                    f"isNotNull({positions[j]}), {column(name, j)}"
+                    for j in range(i)
+                    if name in schemas[j]
+                ]
+                if not branches or name not in schemas[i]:
+                    return None
+                keys.append(f"multiIf({', '.join(branches)}, {column(name, i)})")
+            return keys
+
+        from .conditions import BinaryCondition, CompoundCondition
+
+        pairs = []
+        pending = [condition]
+        while pending:
+            cond = pending.pop()
+            if isinstance(cond, CompoundCondition) and cond.operator == "AND":
+                pending.extend([cond.right, cond.left])
+            elif (
+                isinstance(cond, BinaryCondition)
+                and cond.operator == "="
+                and isinstance(cond.left, Field)
+                and isinstance(cond.right, Field)
+            ):
+                pairs.append((cond.left, cond.right))
+            else:
+                return None
+
+        has_left = f"isNotNull(coalesce({', '.join(positions[:i])}))"
+        keys = []
+        for a, b in pairs:
+            if b.table == aliases[i] and a.table != aliases[i]:
+                left_field, right_field = a, b
+            elif a.table == aliases[i] and b.table != aliases[i]:
+                left_field, right_field = b, a
+            else:
+                return None
+            # The side before the JOIN the left column is from
+            left_side = next(
+                (
+                    j
+                    for j in range(i)
+                    if left_field.table == aliases[j]
+                    or (left_field.table is None and left_field.name in schemas[j])
+                ),
+                None,
+            )
+            if left_side is None:
+                return None
+            left_type = schemas[left_side].get(left_field.name)
+            right_type = schemas[i].get(right_field.name)
+            if left_type is None or right_type is None:
+                return None
+            cast = _outer_key_cast(left_type, right_type)
+            if cast is None:
+                return None
+            left_sql = column(left_field.name, left_side)
+            right_sql = column(right_field.name, i)
+            if cast:
+                left_sql, right_sql = f"{cast}({left_sql})", f"{cast}({right_sql})"
+            keys.append(f"if({has_left}, {left_sql}, {right_sql})")
+        return keys
 
     def _add_query_settings(self, result: SQLBuildResult, settings: List[str]) -> None:
         """Add ``settings`` to the top-level SETTINGS clause of ``result``."""
@@ -2990,6 +3237,7 @@ class SQLExecutionEngine:
         having_condition=None,
         include_star=None,
         from_source: Optional[str] = None,
+        join_positions: Optional[JoinPositions] = None,
     ) -> str:
         """
         Assemble SQL query from given components.
@@ -3013,6 +3261,9 @@ class SQLExecutionEngine:
                 ``"(__inner_sql__) AS __subq1__"`` or ``"__df__"``). When ``None``
                 the FROM clause is derived from ``self.ds._table_function`` /
                 ``self.ds.table_name`` (legacy source-bound behaviour).
+            join_positions: The JOIN sides read with their row positions;
+                the rows are ordered by them in place of ``orderby_fields``,
+                and ``*`` leaves them out.
 
         Returns:
             SQL query string
@@ -3053,6 +3304,14 @@ class SQLExecutionEngine:
             )
 
         parts = []
+        if from_source is not None or not joins:
+            join_positions = None
+        star = "*"
+        if join_positions is not None:
+            hidden = ", ".join(
+                format_identifier(c, self.quote_char) for c in join_positions.columns
+            )
+            star = f"* EXCEPT ({hidden})"
 
         # SELECT (with optional DISTINCT)
         distinct_keyword = "DISTINCT " if distinct else ""
@@ -3063,11 +3322,11 @@ class SQLExecutionEngine:
             )
             # Don't use SELECT * with GROUP BY - only groupby columns and aggregates are valid
             if use_star and not groupby_fields:
-                parts.append(f"SELECT {distinct_keyword}*, {fields_sql}")
+                parts.append(f"SELECT {distinct_keyword}{star}, {fields_sql}")
             else:
                 parts.append(f"SELECT {distinct_keyword}{fields_sql}")
         else:
-            parts.append(f"SELECT {distinct_keyword}*")
+            parts.append(f"SELECT {distinct_keyword}{star}")
 
         # FROM clause
         if from_source is not None:
@@ -3079,6 +3338,8 @@ class SQLExecutionEngine:
             # Handle table function objects
             if not hasattr(self.ds._table_function, "to_sql"):
                 table_sql = str(self.ds._table_function)
+            elif join_positions is not None:
+                table_sql = join_positions.sources[0]
             elif joins:
                 table_sql = self.ds._table_function.to_sql()
             else:
@@ -3096,9 +3357,12 @@ class SQLExecutionEngine:
 
         # JOIN clauses (only when using the source-bound FROM path)
         if joins and from_source is None:
-            for other_ds, join_type, join_condition in joins:
+            for i, (other_ds, join_type, join_condition) in enumerate(joins, 1):
+                source = join_positions.sources[i] if join_positions else None
                 parts.append(
-                    self._build_join_clause(other_ds, join_type, join_condition)
+                    self._build_join_clause(
+                        other_ds, join_type, join_condition, source=source
+                    )
                 )
 
         # WHERE
@@ -3121,7 +3385,9 @@ class SQLExecutionEngine:
             parts.append(f"HAVING {having_sql}")
 
         # ORDER BY (stable sort if kind='stable' or 'mergesort', matching pandas behavior)
-        if orderby_fields:
+        if join_positions is not None:
+            parts.append(f"ORDER BY {', '.join(join_positions.order)}")
+        elif orderby_fields:
             # Check for special row order marker (must be a string, not a Field object)
             first_field = orderby_fields[0][0]
             if (
