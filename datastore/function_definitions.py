@@ -90,13 +90,28 @@ def _build_lower(expr, alias=None):
     clickhouse_name='length',
     func_type=FunctionType.SCALAR,
     category=FunctionCategory.STRING,
-    aliases=['len'],
     doc='String length in bytes. Maps to length(x).',
 )
 def _build_length(expr, alias=None):
     from .functions import Function
 
     return Function('length', expr, alias=alias)
+
+
+@register_function(
+    name='len',
+    clickhouse_name='lengthUTF8',
+    func_type=FunctionType.SCALAR,
+    category=FunctionCategory.STRING,
+    doc='String length in characters (pandas str.len). Maps to lengthUTF8(x); array arguments use length(x).',
+)
+def _build_len(expr, alias=None):
+    from .functions import Function
+
+    inner = getattr(expr, '_expr', expr)
+    if isinstance(inner, Function) and inner.name.lower().startswith(('split', 'extractall')):
+        return Function('length', expr, alias=alias)
+    return Function('lengthUTF8', expr, alias=alias, pandas_name='len')
 
 
 @register_function(
@@ -933,10 +948,10 @@ def _build_extract(expr, pattern: str, alias=None):
 
 @register_function(
     name='slice',
-    clickhouse_name='substring',
+    clickhouse_name='substringUTF8',
     func_type=FunctionType.SCALAR,
     category=FunctionCategory.STRING,
-    doc='Slice string. Maps to substring(s, start, length).',
+    doc='Slice string by characters. Maps to substringUTF8(s, start, length).',
 )
 def _build_slice(expr, start: int = None, stop: int = None, alias=None):
     from .functions import Function
@@ -947,9 +962,12 @@ def _build_slice(expr, start: int = None, stop: int = None, alias=None):
     else:
         start = start + 1 if start >= 0 else start
     if stop is None:
-        return Function('substring', expr, Literal(start), alias=alias)
-    length = stop - (start - 1) if start > 0 else stop
-    return Function('substring', expr, Literal(start), Literal(length), alias=alias)
+        return Function('substringUTF8', expr, Literal(start), alias=alias)
+    if start > 0:
+        length = stop if stop < 0 else max(stop - (start - 1), 0)
+    else:
+        length = stop
+    return Function('substringUTF8', expr, Literal(start), Literal(length), alias=alias)
 
 
 @register_function(
