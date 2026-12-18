@@ -5,6 +5,7 @@ This module provides Python wrappers for ClickHouse table functions,
 supporting various data sources with their specific capabilities and settings.
 """
 
+import json
 import os
 from urllib.parse import urlsplit
 from typing import TYPE_CHECKING, Dict, Any, List, Optional, Sequence
@@ -333,15 +334,27 @@ class FileTableFunction(TableFunction):
             return None
 
         with parquet:
-            if any(
+            if not any(
                 field.name in keys and types.is_dictionary(field.type)
                 for field in parquet.schema_arrow
             ):
-                # The dictionary can include unseen labels. Read it along
-                # with the values so pandas keeps category order and observed.
-                # Keep physical columns and row positions as the SQL reader does.
-                return parquet.read().to_pandas(ignore_metadata=True)
-        return None
+                return None
+            # The dictionary can include unseen labels. Read it along
+            # with the values so pandas keeps category order and observed.
+            table = parquet.read()
+
+        # Keep physical columns and row positions as the SQL reader does:
+        # pandas' column dtypes (nullable integers, ...), but not its index.
+        pandas_metadata = table.schema.pandas_metadata
+        if pandas_metadata is not None:
+            pandas_metadata = dict(pandas_metadata, index_columns=[])
+            table = table.replace_schema_metadata(
+                {**table.schema.metadata, b"pandas": json.dumps(pandas_metadata).encode()}
+            )
+        df = table.to_pandas()
+        # An unnamed index column keeps its name in the file
+        df.columns = table.column_names
+        return df
 
     def to_sql(self, quote_char: str = '"') -> str:
         path = self.params.get("path")

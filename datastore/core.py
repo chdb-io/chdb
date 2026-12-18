@@ -364,6 +364,27 @@ def _label_source_rows(df: pd.DataFrame, build_result) -> pd.DataFrame:
     return df
 
 
+def _pandas_groupby_agg(segment):
+    """
+    The aggregation of ``segment`` when pandas can run the whole segment, as
+    a categorical group key needs: the aggregation has a pandas form and no
+    SELECT computes a column (with pandas, a SELECT only picks the columns
+    SQL computed, so an assigned column would be missing or keep its old
+    values). None otherwise.
+    """
+    from .query_planner import QueryPlanner
+
+    groupby_agg = segment.plan.groupby_agg if segment.plan else None
+    if groupby_agg is None or not groupby_agg.runs_in_pandas():
+        return None
+    if any(
+        isinstance(op, LazyRelationalOp) and QueryPlanner._computed_columns_of(op)
+        for op in segment.ops
+    ):
+        return None
+    return groupby_agg
+
+
 def _is_lazy_value(value) -> bool:
     """Whether ``value`` is an unevaluated expression or lazy result."""
     return isinstance(value, Expression) or hasattr(value, "_execute")
@@ -2296,12 +2317,11 @@ class DataStore(PandasCompatMixin):
 
         if segment.is_first_segment and (self._table_function or self.table_name):
             # First segment: execute from original data source
-            groupby_agg = segment.plan.groupby_agg if segment.plan else None
+            groupby_agg = _pandas_groupby_agg(segment)
             if (
                 isinstance(self._table_function, FileTableFunction)
                 and not self._joins
                 and groupby_agg is not None
-                and groupby_agg.runs_in_pandas()
             ):
                 categorical_input = self._table_function.read_categorical_parquet(groupby_agg.groupby_cols)
                 if categorical_input is not None:
@@ -2418,10 +2438,9 @@ class DataStore(PandasCompatMixin):
 
             # SQL GROUP BY orders category labels as plain values and drops
             # the categorical dtype; pandas groups in category order.
-            groupby_agg = segment.plan.groupby_agg if segment.plan else None
+            groupby_agg = _pandas_groupby_agg(segment)
             if (
                 groupby_agg is not None
-                and groupby_agg.runs_in_pandas()
                 and any(
                     isinstance(df.dtypes.get(col), pd.CategoricalDtype)
                     for col in groupby_agg.groupby_cols
