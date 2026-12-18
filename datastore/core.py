@@ -51,7 +51,7 @@ from .exceptions import (
 )
 from .connection import Connection, QueryResult
 from .executor import Executor
-from .table_functions import create_table_function, PythonTableFunction, TableFunction
+from .table_functions import create_table_function, FileTableFunction, PythonTableFunction, TableFunction
 from .uri_parser import parse_uri
 from .pandas_compat import PandasCompatMixin
 from .lazy_ops import LazyOp, LazyRelationalOp
@@ -365,6 +365,27 @@ def _label_source_rows(df: pd.DataFrame, build_result) -> pd.DataFrame:
         start = build_result.row_label_start
         df.index = pd.RangeIndex(start, start + len(df))
     return df
+
+
+def _pandas_groupby_agg(segment):
+    """
+    The aggregation of ``segment`` when pandas can run the whole segment, as
+    a categorical group key needs: the aggregation has a pandas form and no
+    SELECT computes a column (with pandas, a SELECT only picks the columns
+    SQL computed, so an assigned column would be missing or keep its old
+    values). None otherwise.
+    """
+    from .query_planner import QueryPlanner
+
+    groupby_agg = segment.plan.groupby_agg if segment.plan else None
+    if groupby_agg is None or not groupby_agg.runs_in_pandas():
+        return None
+    if any(
+        isinstance(op, LazyRelationalOp) and QueryPlanner._computed_columns_of(op)
+        for op in segment.ops
+    ):
+        return None
+    return groupby_agg
 
 
 def _is_lazy_value(value) -> bool:
@@ -2324,6 +2345,17 @@ class DataStore(PandasCompatMixin):
 
         if segment.is_first_segment and (self._table_function or self.table_name):
             # First segment: execute from original data source
+            groupby_agg = _pandas_groupby_agg(segment)
+            if (
+                isinstance(self._table_function, FileTableFunction)
+                and not self._joins
+                and groupby_agg is not None
+            ):
+                categorical_input = self._table_function.read_categorical_parquet(groupby_agg.groupby_cols)
+                if categorical_input is not None:
+                    self._logger.debug("  Categorical Parquet group key: executing segment with pandas")
+                    return self._execute_pandas_segment(segment, categorical_input, profiler)
+
             if self._executor is None:
                 with profiler.step("Connection"):
                     self._logger.debug("Connecting to data source...")
@@ -2434,19 +2466,16 @@ class DataStore(PandasCompatMixin):
 
             # SQL GROUP BY orders category labels as plain values and drops
             # the categorical dtype; pandas groups in category order.
-            groupby_agg = segment.plan.groupby_agg if segment.plan else None
+            groupby_agg = _pandas_groupby_agg(segment)
             if (
                 groupby_agg is not None
-                and groupby_agg.runs_in_pandas()
                 and any(
                     isinstance(df.dtypes.get(col), pd.CategoricalDtype)
                     for col in groupby_agg.groupby_cols
                 )
             ):
                 self._logger.debug("  Categorical group key: executing segment with pandas")
-                for op in segment.ops:
-                    df = op.execute(df, self)
-                return df
+                return self._execute_pandas_segment(segment, df, profiler)
 
             plan = segment.plan
             if plan is None:

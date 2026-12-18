@@ -1,6 +1,7 @@
 """
-groupby() on a categorical key of an in-memory frame orders the groups by
-category and keeps the categorical dtype of the keys, as pandas does (#762).
+groupby() on a categorical key of an in-memory frame or a Parquet file orders
+the groups by category and keeps the categorical dtype of the keys, as pandas
+does (#762).
 """
 
 import numpy as np
@@ -32,11 +33,62 @@ def _df(ordered=True):
     )
 
 
-def test_issue_chain():
-    ds_result = DataStore(_issue_df()).groupby("g", observed=True)["v"].sum()
-    pd_result = _issue_df().groupby("g", observed=True)["v"].sum()
+@pytest.mark.parametrize("source", ["dataframe", "parquet"])
+def test_issue_chain(source, tmp_path):
+    df = _issue_df()
+    if source == "dataframe":
+        ds = DataStore(df)
+    else:
+        path = str(tmp_path / "categories.parquet")
+        df.to_parquet(path)
+        ds = DataStore.from_file(path)
+    ds_result = ds.groupby("g", observed=True)["v"].sum()
+    pd_result = df.groupby("g", observed=True)["v"].sum()
     assert list(pd_result.index) == ["lo", "mid", "hi"]
     assert_series_equal(ds_result, pd_result)
+
+
+def test_parquet_categorical_groups_after_filter(tmp_path):
+    df = _df()
+    path = str(tmp_path / "categories.parquet")
+    df.to_parquet(path)
+    ds = DataStore.from_file(path)
+
+    def chain(frame):
+        return frame[frame["w"] > 1].groupby("g", observed=False, dropna=False)[["w"]].sum()
+
+    assert_frame_equal(chain(ds).to_pandas(), chain(df))
+
+
+def test_parquet_categorical_groups_keep_nullable_dtype(tmp_path):
+    df = _issue_df().assign(x=pd.array([1, None, 3, 4, 5], dtype="Int64"))
+    path = str(tmp_path / "categories.parquet")
+    df.to_parquet(path)
+    ds_result = DataStore.from_file(path).groupby("g", observed=True)["x"].sum()
+    pd_result = df.groupby("g", observed=True)["x"].sum()
+    assert pd_result.dtype == "Int64"
+    assert_series_equal(ds_result, pd_result)
+
+
+@pytest.mark.parametrize("source", ["dataframe", "parquet"])
+@pytest.mark.parametrize(
+    "chain",
+    [
+        pytest.param(lambda d: d.assign(x=d["w"] * 2).groupby("g", observed=True)["x"].sum(), id="new-column"),
+        pytest.param(lambda d: d.assign(w=d["w"] * 2).groupby("g", observed=True)["w"].sum(), id="overwrite"),
+    ],
+)
+def test_sql_assigned_column_before_categorical_groupby(chain, source, tmp_path):
+    """pandas can't compute a column assign() adds as a SQL expression, so
+    SQL groups these rows: the sums are pandas', not yet the category order."""
+    df = _df()
+    if source == "dataframe":
+        ds = DataStore(df.copy())
+    else:
+        path = str(tmp_path / "categories.parquet")
+        df.to_parquet(path)
+        ds = DataStore.from_file(path)
+    assert chain(ds).to_pandas().to_dict() == chain(df).to_dict()
 
 
 SERIES_CHAINS = [
