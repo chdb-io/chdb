@@ -770,6 +770,38 @@ def _plan_sorts(plan) -> bool:
     )
 
 
+_INTEGER_TYPE = re.compile(r"(U?)Int(8|16|32|64)")
+
+
+def _outer_key_cast(left_type: str, right_type: str) -> Optional[str]:
+    """
+    The function that gives two JOIN key columns of these ClickHouse types
+    a common type, so ``if()`` can pick between them: "" when they have one,
+    ``toInt128`` for integers that only a wider type holds both of (Int64
+    and UInt64), None for other types (``if()`` over them is a Variant,
+    which ORDER BY rejects).
+    """
+    types = []
+    for ch_type in (left_type, right_type):
+        ch_type = ch_type.strip()
+        for wrapper in ("LowCardinality(", "Nullable("):
+            if ch_type.startswith(wrapper) and ch_type.endswith(")"):
+                ch_type = ch_type[len(wrapper) : -1]
+        types.append(ch_type)
+    if types[0] == types[1] or all(t.startswith("Float") for t in types):
+        return ""
+    ints = [_INTEGER_TYPE.fullmatch(t) for t in types]
+    if not all(ints):
+        return None
+    if ints[0].group(1) == ints[1].group(1):
+        return ""
+    signed, unsigned = sorted(ints, key=lambda m: bool(m.group(1)))
+    # ClickHouse widens to a signed type twice the unsigned one's size
+    if max(int(signed.group(2)), 2 * int(unsigned.group(2))) <= 64:
+        return ""
+    return "toInt128"
+
+
 @dataclass
 class JoinPositions:
     """
@@ -2178,40 +2210,40 @@ class SQLExecutionEngine:
 
         None in performance mode, and when a side has no row positions
         (``TableFunction.has_row_positions``: a subquery, a glob, a
-        database) or an outer join's keys are not pairs of columns; the rows
-        then come in the order the engine returns them, which for large
-        files varies between runs.
+        database) or an outer join has no keys to sort by
+        (``_outer_join_keys``); the rows then come in the order the engine
+        returns them, which for large files varies between runs.
         """
         from .config import is_performance_mode
 
         if is_performance_mode():
             return None
         sides = [self.ds] + [other for other, _, _ in self.ds._joins]
-        side_columns = []
+        schemas = []
         for i, ds in enumerate(sides):
             table_function = ds._table_function
             if table_function is None or getattr(ds, "_is_subquery", False):
                 return None
             try:
-                columns = list(self._build_schema) if i == 0 else list(ds.schema())
+                schema = dict(self._build_schema) if i == 0 else dict(ds.schema())
             except Exception:
                 return None
-            if not columns or not table_function.has_row_positions(columns):
+            if not schema or not table_function.has_row_positions(list(schema)):
                 return None
-            side_columns.append(columns)
+            schemas.append(schema)
 
-        taken = {c for columns in side_columns for c in columns}
+        taken = {c for schema in schemas for c in schema}
         names = [unique_name(JOIN_POSITION_BASE, taken) for _ in sides]
         positions = [format_identifier(n, self.quote_char) for n in names]
         order = [positions[0]]
-        for i, (other, join_type, condition) in enumerate(self.ds._joins, 1):
+        for i, (_, join_type, condition) in enumerate(self.ds._joins, 1):
             how = join_type.pandas_how
             if how in ("inner", "left"):
                 order = order + [positions[i]]
             elif how == "right":
                 order = [positions[i]] + order
             elif how == "outer":
-                keys = self._outer_join_keys(other, condition, positions[:i])
+                keys = self._outer_join_keys(i, condition, sides, schemas, positions)
                 if keys is None:
                     return None
                 order = keys + order + [positions[i]]
@@ -2234,16 +2266,45 @@ class SQLExecutionEngine:
         )
 
     def _outer_join_keys(
-        self, other, condition, left_positions: List[str]
+        self,
+        i: int,
+        condition,
+        sides: List["DataStore"],
+        schemas: List[Dict[str, str]],
+        positions: List[str],
     ) -> Optional[List[str]]:
         """
-        SQL for the keys of an outer JOIN with ``other``, to sort its rows
-        by: the USING columns, or for ``left.a = right.b`` pairs the right
-        column where the row has no left side (all ``left_positions`` NULL)
-        and the left column elsewhere. None for any other condition.
+        SQL for the keys of the ``i``-th JOIN, an outer join, to sort its
+        rows by: per key, the left column where the row has a left side,
+        else the right column. A USING column's left column is that of the
+        first side before the JOIN that has the column and a row there; for
+        ``left.a = right.b`` pairs it is ``left.a``. The columns are named
+        with their table's alias, so a result column of the key's name
+        (``assign(k=...)``) doesn't take their place in ORDER BY.
+
+        None for any other condition, when two sides share an alias, and for
+        a pair of columns without a common type (``_outer_key_cast``).
         """
+        aliases = [ds._get_table_alias() for ds in sides[: i + 1]]
+        if len(set(aliases)) != len(aliases):
+            return None
+
+        def column(name, side):
+            return Field(name, table=aliases[side]).to_sql(quote_char=self.quote_char)
+
         if isinstance(condition, tuple) and condition[0] == "USING":
-            return [format_identifier(c, self.quote_char) for c in condition[1]]
+            # USING gives the key columns of both sides a common type
+            keys = []
+            for name in condition[1]:
+                branches = [
+                    f"isNotNull({positions[j]}), {column(name, j)}"
+                    for j in range(i)
+                    if name in schemas[j]
+                ]
+                if not branches or name not in schemas[i]:
+                    return None
+                keys.append(f"multiIf({', '.join(branches)}, {column(name, i)})")
+            return keys
 
         from .conditions import BinaryCondition, CompoundCondition
 
@@ -2263,20 +2324,39 @@ class SQLExecutionEngine:
             else:
                 return None
 
-        right_alias = other._get_table_alias()
-        no_left = f"isNull(coalesce({', '.join(left_positions)}))"
+        has_left = f"isNotNull(coalesce({', '.join(positions[:i])}))"
         keys = []
         for a, b in pairs:
-            if b.table == right_alias and a.table != right_alias:
+            if b.table == aliases[i] and a.table != aliases[i]:
                 left_field, right_field = a, b
-            elif a.table == right_alias and b.table != right_alias:
+            elif a.table == aliases[i] and b.table != aliases[i]:
                 left_field, right_field = b, a
             else:
                 return None
-            keys.append(
-                f"if({no_left}, {right_field.to_sql(quote_char=self.quote_char)}, "
-                f"{left_field.to_sql(quote_char=self.quote_char)})"
+            # The side before the JOIN the left column is from
+            left_side = next(
+                (
+                    j
+                    for j in range(i)
+                    if left_field.table == aliases[j]
+                    or (left_field.table is None and left_field.name in schemas[j])
+                ),
+                None,
             )
+            if left_side is None:
+                return None
+            left_type = schemas[left_side].get(left_field.name)
+            right_type = schemas[i].get(right_field.name)
+            if left_type is None or right_type is None:
+                return None
+            cast = _outer_key_cast(left_type, right_type)
+            if cast is None:
+                return None
+            left_sql = column(left_field.name, left_side)
+            right_sql = column(right_field.name, i)
+            if cast:
+                left_sql, right_sql = f"{cast}({left_sql})", f"{cast}({right_sql})"
+            keys.append(f"if({has_left}, {left_sql}, {right_sql})")
         return keys
 
     def _add_query_settings(self, result: SQLBuildResult, settings: List[str]) -> None:

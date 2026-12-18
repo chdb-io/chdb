@@ -181,6 +181,7 @@ def test_merge_left_on_right_on_row_order(tmp_path, how):
 @pytest.mark.parametrize("fmt", ["csv", "parquet"])
 @pytest.mark.parametrize("first,second", [
     ("inner", "right"), ("right", "inner"), ("inner", "outer"), ("outer", "left"),
+    ("outer", "outer"),
 ])
 def test_chained_merges_row_order(tmp_path, fmt, first, second):
     """Each JOIN orders the rows of the joins before it as their left side."""
@@ -195,6 +196,35 @@ def test_chained_merges_row_order(tmp_path, fmt, first, second):
     pd_result = a.merge(b, on="k", how=first).merge(c, on="m", how=second)
     # The second JOIN's USING column comes first, unlike pandas' column order
     assert_datastore_equals_pandas_chdb_compat(ds_result, pd_result, check_column_order=False)
+
+
+def test_outer_merge_then_key_assignment_row_order(tmp_path):
+    """An outer join sorts by its key columns, not by a result column that
+    takes the key's name."""
+    left = pd.DataFrame({"k": [10, 9, 2, 10, 30], "a": [0, 1, 2, 3, 4]})
+    right = pd.DataFrame({"k": [2, 100, 9, 4], "b": [0, 1, 2, 3]})
+    lp = _write(left, str(tmp_path / "l.csv"), "csv")
+    rp = _write(right, str(tmp_path / "r.csv"), "csv")
+    ds = DataStore.from_file(lp).merge(DataStore.from_file(rp), on="k", how="outer")
+    pd_df = left.merge(right, on="k", how="outer")
+    assert_datastore_equals_pandas_chdb_compat(
+        ds[["k", "a", "b"]].assign(k=lambda df: df["k"] * -1),
+        pd_df[["k", "a", "b"]].assign(k=lambda df: df["k"] * -1),
+    )
+
+
+def test_outer_merge_int64_uint64_keys_row_order(tmp_path):
+    """Int64 and UInt64 keys, which have no common type, sort together."""
+    left = pd.DataFrame({"k": np.array([3, 1, 4, 2, 7], dtype="int64"), "a": [0, 1, 2, 3, 4]})
+    right = pd.DataFrame({"j": np.array([2, 3, 5, 3, 0], dtype="uint64"), "b": [0, 1, 2, 3, 4]})
+    lp = _write(left, str(tmp_path / "l.parquet"), "parquet")
+    rp = _write(right, str(tmp_path / "r.parquet"), "parquet")
+    ds_result = DataStore.from_file(lp).merge(
+        DataStore.from_file(rp), left_on="k", right_on="j", how="outer"
+    )
+    assert ds_result._joins
+    pd_result = left.merge(right, left_on="k", right_on="j", how="outer")
+    assert_datastore_equals_pandas_chdb_compat(ds_result, pd_result)
 
 
 @pytest.mark.parametrize("how", ["inner", "left", "right", "outer"])
