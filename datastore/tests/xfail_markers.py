@@ -559,16 +559,6 @@ chdb_pad_no_side_param = pytest.mark.xfail(
 
 
 # =============================================================================
-# chDB limitation: str.center implementation differs
-# =============================================================================
-
-chdb_center_implementation = pytest.mark.xfail(
-    reason="chDB limitation: str.center() implementation uses rightPad instead of proper centering",
-    strict=True,
-)
-
-
-# =============================================================================
 # chDB limitation: startswith/endswith don't support tuple argument
 # =============================================================================
 
