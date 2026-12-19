@@ -326,7 +326,9 @@ class TestWhereAliasConflictIntegration(unittest.TestCase):
             'value': [10, 20, 30, 40, 50]
         })
 
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.csv', delete=False) as f:
+        # newline='': pandas writes os.linesep itself, so a translating handle would
+        # end each line with \r\r\n on Windows.
+        with tempfile.NamedTemporaryFile(mode='w', newline='', suffix='.csv', delete=False) as f:
             pd_df.to_csv(f, index=False)
             csv_path = f.name
 
@@ -371,7 +373,9 @@ class TestWhereAliasConflictIntegration(unittest.TestCase):
             'value': [10, 20, 30, 40, 50]
         })
 
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.csv', delete=False) as f:
+        # newline='': pandas writes os.linesep itself, so a translating handle would
+        # end each line with \r\r\n on Windows.
+        with tempfile.NamedTemporaryFile(mode='w', newline='', suffix='.csv', delete=False) as f:
             pd_df.to_csv(f, index=False)
             csv_path = f.name
 

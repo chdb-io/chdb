@@ -3,6 +3,8 @@ Test examples from PANDAS_MIGRATION_GUIDE.md
 Ensures that documented examples actually work.
 """
 
+from pathlib import Path
+
 import pytest
 import pandas as pandas_original
 import numpy as np
@@ -270,7 +272,7 @@ class TestSQLStyle:
             .sql(
                 f"""
             SELECT city, AVG(salary) as avg_salary
-            FROM file('{employee_csv}', 'CSVWithNames')
+            FROM file('{Path(employee_csv).as_posix()}', 'CSVWithNames')
             WHERE age > 25
             GROUP BY city
             ORDER BY avg_salary DESC

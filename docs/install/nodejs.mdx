@@ -7,7 +7,7 @@ keywords: ['chdb', 'nodejs', 'javascript', 'embedded', 'clickhouse', 'sql', 'ola
 doc_type: 'guide'
 ---
 
-chDB-node provides Node.js bindings for chDB, enabling you to run ClickHouse queries directly in your Node.js applications with zero external dependencies.
+`chdb@3.6.0` embeds core `26.11.1` for Node.js 18+ on Linux glibc and macOS (x64/arm64). It supports sync/async queries, native named parameters and result streams. The optional `apache-arrow` peer enables typed input, batch results and bulk insert; see the [Arrow guide](https://github.com/chdb-io/chdb-node/blob/v3.6.0/docs/arrow.md) for ownership and type limits. Direct Arrow may copy buffers; `format: 'arrow'` / `toArrow()` uses IPC. The ClickHouse-client adapter and Durable APIs remain experimental.
 
 ## Installation {#installation}
 
@@ -89,8 +89,8 @@ try {
     console.log("User Statistics:", stats);
 
 } finally {
-    // Always cleanup the session
-    session.cleanup(); // This deletes the database files
+    // Close the native connection. A caller-supplied database path is preserved.
+    session.cleanup();
 }
 ```
 

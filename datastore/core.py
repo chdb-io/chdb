@@ -51,7 +51,7 @@ from .exceptions import (
 )
 from .connection import Connection, QueryResult
 from .executor import Executor
-from .table_functions import create_table_function, PythonTableFunction, TableFunction
+from .table_functions import create_table_function, FileTableFunction, PythonTableFunction, TableFunction
 from .uri_parser import parse_uri
 from .pandas_compat import PandasCompatMixin
 from .lazy_ops import LazyOp, LazyRelationalOp
@@ -210,6 +210,7 @@ def _op_effect(op) -> tuple:
         LazyDropColumns,
         LazyFillNA,
         LazyMask,
+        LazyQuery,
         LazyRenameColumns,
         LazyWhere,
     )
@@ -234,6 +235,8 @@ def _op_effect(op) -> tuple:
                 )
                 names = frozenset(projection_name(f) for f in fields)
                 effect = ("select", plain, False, names - plain)
+    elif isinstance(op, LazyQuery):
+        effect = ("rows",)
     elif isinstance(op, (LazyColumnAssignment, LazyAssignCallable)):
         effect = ("assign", op.column)
     elif isinstance(op, (LazyColumnSelection, LazyDropColumns)):
@@ -364,6 +367,27 @@ def _label_source_rows(df: pd.DataFrame, build_result) -> pd.DataFrame:
     return df
 
 
+def _pandas_groupby_agg(segment):
+    """
+    The aggregation of ``segment`` when pandas can run the whole segment, as
+    a categorical group key needs: the aggregation has a pandas form and no
+    SELECT computes a column (with pandas, a SELECT only picks the columns
+    SQL computed, so an assigned column would be missing or keep its old
+    values). None otherwise.
+    """
+    from .query_planner import QueryPlanner
+
+    groupby_agg = segment.plan.groupby_agg if segment.plan else None
+    if groupby_agg is None or not groupby_agg.runs_in_pandas():
+        return None
+    if any(
+        isinstance(op, LazyRelationalOp) and QueryPlanner._computed_columns_of(op)
+        for op in segment.ops
+    ):
+        return None
+    return groupby_agg
+
+
 def _is_lazy_value(value) -> bool:
     """Whether ``value`` is an unevaluated expression or lazy result."""
     return isinstance(value, Expression) or hasattr(value, "_execute")
@@ -482,6 +506,22 @@ def _projected_null_kinds(fields, kinds: Dict[str, bool]) -> Dict[str, bool]:
 # adapters.py, where 'remote'/'remotesecure' both resolve to ClickHouseAdapter).
 # Compare against source_type.lower() since it is stored as given.
 _CLICKHOUSE_SOURCE_TYPES = frozenset({"clickhouse", "remote", "remotesecure"})
+
+
+def _reads_tsv_crlf(path, format) -> bool:
+    """Whether a file source should read \\r\\n line ends as \\n.
+
+    TSV files written in text mode on Windows end their lines with \\r\\n, which
+    ClickHouse's TSV reader rejects unless input_format_tsv_crlf_end_of_line is set,
+    while pandas reads both. The raw TSV formats ignore that setting and would keep
+    the \\r in the last column, so they are left to fail as before.
+    """
+    if not format and isinstance(path, str):
+        from .uri_parser import _infer_format_from_path
+
+        format = _infer_format_from_path(path)
+    name = (format or "").lower()
+    return name.startswith(("tsv", "tabseparated")) and "raw" not in name
 
 
 class DataStore(PandasCompatMixin):
@@ -776,6 +816,15 @@ class DataStore(PandasCompatMixin):
                 # If table function creation fails, it might be a regular table
                 # We'll treat it as a regular table and table_function remains None
                 pass
+
+        # Here rather than in from_file, so that DataStore("x.tsv"), DataStore("file", ...)
+        # and DataStore.uri() read Windows line ends too
+        if (
+            source
+            and source.lower() == "file"
+            and _reads_tsv_crlf(kwargs.get("path"), kwargs.get("format"))
+        ):
+            self._format_settings["input_format_tsv_crlf_end_of_line"] = 1
 
         # Query state
         self._select_fields: List[Expression] = []
@@ -2296,6 +2345,17 @@ class DataStore(PandasCompatMixin):
 
         if segment.is_first_segment and (self._table_function or self.table_name):
             # First segment: execute from original data source
+            groupby_agg = _pandas_groupby_agg(segment)
+            if (
+                isinstance(self._table_function, FileTableFunction)
+                and not self._joins
+                and groupby_agg is not None
+            ):
+                categorical_input = self._table_function.read_categorical_parquet(groupby_agg.groupby_cols)
+                if categorical_input is not None:
+                    self._logger.debug("  Categorical Parquet group key: executing segment with pandas")
+                    return self._execute_pandas_segment(segment, categorical_input, profiler)
+
             if self._executor is None:
                 with profiler.step("Connection"):
                     self._logger.debug("Connecting to data source...")
@@ -2404,11 +2464,9 @@ class DataStore(PandasCompatMixin):
             elif df is None:
                 df = pd.DataFrame()
 
-            if self._use_pandas_for_categorical_groupby(segment.plan, df):
+            if self._use_pandas_for_categorical_groupby(segment, df):
                 self._logger.debug("  Categorical group key: executing segment with pandas")
-                for op in segment.ops:
-                    df = op.execute(df, self)
-                return df
+                return self._execute_pandas_segment(segment, df, profiler)
 
             plan = segment.plan
             if plan is None:
@@ -2445,45 +2503,32 @@ class DataStore(PandasCompatMixin):
         if df is None and (self._table_function or self.table_name):
             if self._executor is None:
                 self.connect()
-            # Load raw data - include JOINs if present
-            if self._table_function:
-                table_sql = (
-                    self._table_function.to_sql()
-                    if self._joins
-                    else self._source_read_sql()
-                )
-            else:
-                table_sql = f"{self.quote_char}{self.table_name}{self.quote_char}"
-
-            # Build FROM clause with optional alias for joins
             if self._joins:
-                alias = self._get_table_alias()
-                from_clause = (
-                    f"{table_sql} AS {self.quote_char}{alias}{self.quote_char}"
+                # The JOIN as a SQL step with no lazy ops reads it, with its
+                # rows in pandas merge order
+                from .query_planner import QueryPlan
+
+                build_result = SQLExecutionEngine(self).build_sql_from_plan(
+                    QueryPlan(has_sql_source=True), self.schema()
                 )
+                load_sql = build_result.sql
+                if not build_result.has_settings:
+                    load_sql = self._append_format_settings(load_sql)
             else:
-                from_clause = table_sql
-
-            load_sql = f"SELECT * FROM {from_clause}"
-
-            # Add JOIN clauses if present
-            if self._joins:
-                sql_engine = SQLExecutionEngine(self)
-                for other_ds, join_type, join_condition in self._joins:
-                    join_clause = sql_engine._build_join_clause(
-                        other_ds, join_type, join_condition
-                    )
-                    load_sql = f"{load_sql} {join_clause}"
-
-            # Append format settings if present
-            if self._format_settings:
-                settings_parts = []
-                for key, value in self._format_settings.items():
-                    if isinstance(value, str):
-                        settings_parts.append(f"{key}='{value}'")
-                    else:
-                        settings_parts.append(f"{key}={value}")
-                load_sql = f"{load_sql} SETTINGS {', '.join(settings_parts)}"
+                if self._table_function:
+                    from_clause = self._source_read_sql()
+                else:
+                    from_clause = f"{self.quote_char}{self.table_name}{self.quote_char}"
+                load_sql = f"SELECT * FROM {from_clause}"
+                # Append format settings if present
+                if self._format_settings:
+                    settings_parts = []
+                    for key, value in self._format_settings.items():
+                        if isinstance(value, str):
+                            settings_parts.append(f"{key}='{value}'")
+                        else:
+                            settings_parts.append(f"{key}={value}")
+                    load_sql = f"{load_sql} SETTINGS {', '.join(settings_parts)}"
             self._logger.debug("  Load SQL for Pandas: %s", load_sql)
             result = self._executor.execute(load_sql)
             df = self._match_outer_join_dtypes(result.to_df())
@@ -2654,12 +2699,12 @@ class DataStore(PandasCompatMixin):
         return {col for col, has_null in zip(cols, row) if has_null}
 
     @staticmethod
-    def _use_pandas_for_categorical_groupby(plan, df: pd.DataFrame) -> bool:
+    def _use_pandas_for_categorical_groupby(segment, df: pd.DataFrame) -> bool:
         """Use pandas when grouping must retain category order and dtype."""
-        groupby = plan.groupby_agg if plan else None
-        return groupby is not None and groupby.runs_in_pandas() and any(
+        groupby_agg = _pandas_groupby_agg(segment)
+        return groupby_agg is not None and any(
             isinstance(df.dtypes.get(col), pd.CategoricalDtype)
-            for col in groupby.groupby_cols
+            for col in groupby_agg.groupby_cols
         )
 
     def _build_execution_sql(self) -> Optional[str]:
@@ -2672,16 +2717,23 @@ class DataStore(PandasCompatMixin):
         return result.sql
 
     def _plan_build_result(self, quote_char: Optional[str] = None) -> Optional["SQLBuildResult"]:
-        """Build the SQL preview against the initial source."""
+        """
+        SQL of the lazy-op plan's first step against the source, built as
+        ``_execute()`` builds it (identifiers quoted with ``quote_char``,
+        default this DataStore's). A DataFrame source is read as ``__df__``:
+        the SQL step run on the frame, or ``SELECT * FROM __df__`` when
+        pandas runs first. None without a SQL or DataFrame source, for a SQL
+        source with neither lazy ops nor JOINs, or when a SQL source's first
+        step runs in pandas.
+        """
         from .lazy_ops import LazyDataFrameSource
 
         ops = self._lazy_ops
-        if not ops:
-            return None
-
         has_sql_source = bool(self._table_function or self.table_name)
-        frame_source = isinstance(ops[0], LazyDataFrameSource) and not has_sql_source
-        if not (has_sql_source or frame_source):
+        frame_source = (
+            not has_sql_source and bool(ops) and isinstance(ops[0], LazyDataFrameSource)
+        )
+        if not (frame_source or (has_sql_source and (ops or self._joins))):
             return None
 
         exec_plan, schema = self._plan_segments()
@@ -2692,7 +2744,9 @@ class DataStore(PandasCompatMixin):
             # Loading the frame is a source step, not a pandas transformation.
             if len(segments) > 1 and segments[0].ops == [ops[0]] and segments[1].is_sql():
                 plan = segments[1].plan
-                if plan is not None and not self._use_pandas_for_categorical_groupby(plan, frame):
+                if plan is not None and not self._use_pandas_for_categorical_groupby(
+                    segments[1], frame
+                ):
                     return SQLBuildResult(engine.build_dataframe_sql(frame, plan, schema))
             return SQLBuildResult("SELECT * FROM __df__")
 
@@ -4307,7 +4361,7 @@ class DataStore(PandasCompatMixin):
             >>> ds = DataStore.from_file("data.parquet")
             >>> tbl = ds.filter(ds.age > 18).to_arrow()
             >>> import polars as pl
-            >>> pl.from_arrow(ds)          # zero-copy, no glue code
+            >>> pl.DataFrame(ds)           # zero-copy, no glue code
         """
         import pyarrow as pa
 
@@ -4411,7 +4465,7 @@ class DataStore(PandasCompatMixin):
                 sql=sql,
                 has_settings=bool(self._format_settings),
             )
-        if not self._lazy_ops:
+        if not self._lazy_ops and not self._joins:
             # Plain ``SELECT * FROM source`` — fully pushable, no aliases. The
             # flat SQL already carries the format settings.
             return SQLBuildResult(
@@ -6463,7 +6517,9 @@ class DataStore(PandasCompatMixin):
 
         For ``if_exists="replace"`` with the pure-remote path,
         ``CREATE OR REPLACE TABLE … AS SELECT`` is used for atomic
-        replacement (no data-loss window).
+        replacement (no data-loss window). The DataFrame-upload path loads an
+        existing target's replacement into a staging table and swaps it in
+        with ``EXCHANGE TABLES``.
 
         Args:
             name: Target table name. Supports "database.table" format.
@@ -6472,8 +6528,11 @@ class DataStore(PandasCompatMixin):
                 - "replace": For SQL-pushable pipelines (same- or
                   cross-server), atomic CREATE OR REPLACE TABLE ... AS SELECT
                   (no data-loss window). For Pandas-only pipelines (DataFrame
-                  upload), which can't be made atomic, raise if the target
-                  already exists; otherwise create + insert.
+                  upload), an existing target is replaced atomically by
+                  uploading into a staging table and running EXCHANGE TABLES,
+                  which needs the target database to use the Atomic engine
+                  (the ClickHouse default); a missing target is created and
+                  then filled.
                 - "append": INSERT into existing table
             index: Whether to write the DataFrame index as a column
             index_label: Column name(s) for the index
@@ -6495,8 +6554,8 @@ class DataStore(PandasCompatMixin):
             DataStoreError: If this DataStore wraps a pure in-memory DataFrame
                 and no explicit ``host`` is given.
             QueryError: For the DataFrame-upload path with if_exists="replace"
-                when the target already exists (a non-atomic overwrite is
-                refused).
+                when EXCHANGE TABLES fails on the existing target (for example
+                in a non-Atomic database). The target is left unchanged.
             ExecutionError: If a remote DDL/INSERT fails — including the
                 if_exists="fail" case, where the target already existing is
                 surfaced by ClickHouse rejecting CREATE TABLE (no library-side
@@ -6615,22 +6674,23 @@ class DataStore(PandasCompatMixin):
             else:
                 # Pipeline that isn't one SQL query (always cross-server here,
                 # since same_server implies fully_sql). Data must round-trip
-                # through local chDB, so DROP + CREATE + INSERT cannot be
-                # made atomic. Refuse to overwrite an existing target.
-                if self._check_remote_table_exists(database, table_name):
-                    raise QueryError(
-                        f"Cannot atomically replace '{database}.{table_name}'. "
-                        f"Drop the target table manually first, or pick a "
-                        f"different target name."
-                    )
+                # through local chDB, so an existing target is replaced by
+                # loading a staging table and swapping it in.
+                table_exists = self._check_remote_table_exists(database, table_name)
                 local_df = self._materialize_for_writeback(index, index_label)
-                self._create_target_table(
-                    local_df, target_ref, engine_clause, q,
-                )
-                self._do_insert(
-                    False, local_df, database, table_name,
-                    target_ref, same_server,
-                )
+                if table_exists:
+                    self._replace_via_staging_table(
+                        local_df, database, table_name, target_ref,
+                        engine_clause, q,
+                    )
+                else:
+                    self._create_target_table(
+                        local_df, target_ref, engine_clause, q,
+                    )
+                    self._do_insert(
+                        False, local_df, database, table_name,
+                        target_ref, same_server,
+                    )
             return
 
         # ==================================================================
@@ -6678,6 +6738,54 @@ class DataStore(PandasCompatMixin):
         )
 
     # ---- internal helpers for to_clickhouse ----
+
+    def _replace_via_staging_table(
+        self,
+        local_df: "pd.DataFrame",
+        database: str,
+        table_name: str,
+        target_ref: str,
+        engine_clause: str,
+        q: str,
+    ) -> None:
+        """Atomically replace an existing remote table with ``local_df``.
+
+        The DataFrame upload cannot use CREATE OR REPLACE TABLE ... AS SELECT,
+        so do what the server does for that statement: load the rows into a
+        staging table in the target database, swap it with the target via
+        ``EXCHANGE TABLES`` (needs the Atomic database engine, the ClickHouse
+        default), then drop the staging table, which now holds the old rows.
+        If anything fails before the swap, the target is left unchanged.
+        """
+        import uuid
+
+        staging = f"_tmp_replace_{uuid.uuid4().hex}"
+        staging_ref = (
+            f"{format_identifier(database, q)}.{format_identifier(staging, q)}"
+        )
+        try:
+            self._create_target_table(local_df, staging_ref, engine_clause, q)
+            self._insert_dataframe_to_remote(local_df, database, staging)
+            try:
+                self._execute_remote_ddl(
+                    f"EXCHANGE TABLES {target_ref} AND {staging_ref}"
+                )
+            except ExecutionError as e:
+                raise QueryError(
+                    f"Cannot atomically replace '{database}.{table_name}': "
+                    f"EXCHANGE TABLES failed (it needs a database with the "
+                    f"Atomic engine). Drop the target table manually first, "
+                    f"or pick a different target name.\n{e}"
+                ) from e
+        finally:
+            # Best effort: a failed cleanup must not mask the original error
+            # or turn a completed swap into a failure.
+            try:
+                self._execute_remote_ddl(f"DROP TABLE IF EXISTS {staging_ref}")
+            except ExecutionError as e:
+                self._logger.warning(
+                    "Could not drop staging table %s: %s", staging_ref, e,
+                )
 
     def _create_target_table(
         self,
