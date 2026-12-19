@@ -18,7 +18,10 @@ permissions:
 jobs:
   plumber:
     name: Workflow checks
-    runs-on: ubuntu-latest
+    # ubuntu-latest also matches the project's self-hosted runners, which
+    # build and upload the wheels. A GitHub-hosted runner keeps the Plumber
+    # binary off them and has the gh CLI to verify its build attestation.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -39,7 +42,3 @@ jobs:
           min-points: 85
           # Pull requests from forks get a read-only token, so they skip the code scanning upload
           upload-sarif: ${{ github.event.pull_request.head.repo.fork != true }}
-          # ubuntu-latest jobs here run on the project's self-hosted runners, which
-          # have no gh CLI for the build attestation check. The download is
-          # still checked against the release's checksums.txt.
-          verify-attestation: false
