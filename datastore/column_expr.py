@@ -174,9 +174,9 @@ def _operand_without_expression_uses_method_mode(method):
     Decorate a ColumnExpr binary operator: when the other operand is a
     ColumnExpr without an expression tree (method/op/agg/executor mode, e.g.
     ``astype()`` or ``cumsum()``), the result is evaluated in pandas, since
-    an expression tree can't reference it. A comparison on an aggregation,
-    method or executor result executes it and compares the values itself (a
-    scalar result gives a bool, as in pandas), so it is left to the operator.
+    an expression tree can't reference it. A comparison on a value without an
+    expression tree executes it and compares the values itself (a scalar
+    result gives a bool, as in pandas), so it is left to the operator.
     """
     name = method.__name__
     compares_executed_self = name in _COMPARISON_OPERATORS
@@ -186,11 +186,7 @@ def _operand_without_expression_uses_method_mode(method):
         if isinstance(other, ColumnExpr) and (
             other._exec_mode != "expr" or other._expr is None
         ):
-            if compares_executed_self and self._exec_mode in (
-                "agg",
-                "method",
-                "executor",
-            ):
+            if compares_executed_self and self._exec_mode != "expr":
                 return method(self, other)
             return ColumnExpr(source=self, method_name=name, method_args=(other,))
         return method(self, other)
@@ -382,16 +378,6 @@ class ColumnExpr:
             self._datastore = source._datastore
         else:
             self._datastore = None
-
-        # Inherit groupby_fields from source if not provided
-        if (
-            not self._groupby_fields
-            and source is not None
-            and hasattr(source, "_groupby_fields")
-        ):
-            self._groupby_fields = (
-                source._groupby_fields.copy() if source._groupby_fields else []
-            )
 
         # Cache for executed result
         self._cached_result = None
@@ -733,18 +719,7 @@ class ColumnExpr:
             )
 
         # Return a new ColumnExpr with the window function expression
-        # Preserve groupby context for potential chained operations
-        result = ColumnExpr(
-            expr=window_func,
-            datastore=self._datastore,
-            groupby_fields=(
-                self._groupby_fields.copy() if self._groupby_fields else None
-            ),
-            groupby_as_index=self._groupby_as_index,
-            groupby_sort=self._groupby_sort,
-            groupby_dropna=self._groupby_dropna,
-            groupby_observed=self._groupby_observed,
-        )
+        result = ColumnExpr(expr=window_func, datastore=self._datastore)
         # Store fallback info for pandas execution if SQL fails
         result._window_method_fallback = {
             "method_name": method_name,
@@ -1363,8 +1338,8 @@ class ColumnExpr:
         from .config import get_execution_engine, ExecutionEngine
         from .expressions import Field
 
-        # Check if we have groupby fields
-        if self._groupby_fields:
+        # Check if the aggregated column is grouped
+        if self._source is not None and self._source._groupby_fields:
             return self._execute_groupby_aggregation()
         else:
             # No groupby - compute scalar value
@@ -1404,13 +1379,14 @@ class ColumnExpr:
         from .utils import map_agg_func
 
         groupby_col_names = [
-            gf.name if isinstance(gf, Field) else str(gf) for gf in self._groupby_fields
+            gf.name if isinstance(gf, Field) else str(gf)
+            for gf in self._source._groupby_fields
         ]
         col_name = self._get_column_name()
-        as_index = getattr(self, "_groupby_as_index", True)
-        sort = getattr(self, "_groupby_sort", True)
-        dropna = getattr(self, "_groupby_dropna", True)
-        observed = getattr(self, "_groupby_observed", None)
+        as_index = self._source._groupby_as_index
+        sort = self._source._groupby_sort
+        dropna = self._source._groupby_dropna
+        observed = self._source._groupby_observed
         pandas_func = self._pandas_agg_func or self._agg_func_name
         skipna_kwargs = self._groupby_skipna_kwargs()
 
@@ -1971,7 +1947,7 @@ class ColumnExpr:
 
         # For aggregation mode or method mode, use pandas comparison on executed result
         # This handles cases like: groupby_result == 20, cumsum_result == 10
-        if self._exec_mode in ("agg", "method", "executor"):
+        if self._exec_mode != "expr":
             result = self._execute()
             # If result is scalar, return boolean comparison directly
             if not isinstance(result, (pd.Series, pd.DataFrame)):
@@ -2009,7 +1985,7 @@ class ColumnExpr:
     @_operand_without_expression_uses_method_mode
     def __ne__(self, other: Any) -> "ColumnExpr":
         # For aggregation/method mode, use pandas comparison on executed result
-        if self._exec_mode in ("agg", "method", "executor"):
+        if self._exec_mode != "expr":
             result = self._execute()
             # If result is scalar, return boolean comparison directly
             if not isinstance(result, (pd.Series, pd.DataFrame)):
@@ -2039,7 +2015,7 @@ class ColumnExpr:
     @_operand_without_expression_uses_method_mode
     def __gt__(self, other: Any) -> "ColumnExpr":
         # For aggregation/method mode, use pandas comparison on executed result
-        if self._exec_mode in ("agg", "method", "executor"):
+        if self._exec_mode != "expr":
             result = self._execute()
             # For scalar results, return bool directly
             if not isinstance(result, (pd.Series, pd.DataFrame)):
@@ -2059,7 +2035,7 @@ class ColumnExpr:
     @_operand_without_expression_uses_method_mode
     def __ge__(self, other: Any) -> "ColumnExpr":
         # For aggregation/method mode, use pandas comparison on executed result
-        if self._exec_mode in ("agg", "method", "executor"):
+        if self._exec_mode != "expr":
             result = self._execute()
             # For scalar results, return bool directly
             if not isinstance(result, (pd.Series, pd.DataFrame)):
@@ -2079,7 +2055,7 @@ class ColumnExpr:
     @_operand_without_expression_uses_method_mode
     def __lt__(self, other: Any) -> "ColumnExpr":
         # For aggregation/method mode, use pandas comparison on executed result
-        if self._exec_mode in ("agg", "method", "executor"):
+        if self._exec_mode != "expr":
             result = self._execute()
             # For scalar results, return bool directly
             if not isinstance(result, (pd.Series, pd.DataFrame)):
@@ -2099,7 +2075,7 @@ class ColumnExpr:
     @_operand_without_expression_uses_method_mode
     def __le__(self, other: Any) -> "ColumnExpr":
         # For aggregation/method mode, use pandas comparison on executed result
-        if self._exec_mode in ("agg", "method", "executor"):
+        if self._exec_mode != "expr":
             result = self._execute()
             # For scalar results, return bool directly
             if not isinstance(result, (pd.Series, pd.DataFrame)):
@@ -2695,6 +2671,8 @@ class ColumnExpr:
         """
         from .functions import Function
 
+        if self._evaluated_in_pandas():
+            return self.round(ndigits or 0)
         if ndigits is None:
             return self._derive_expr(Function("round", self._expr))
         return self._derive_expr(Function("round", self._expr, Literal(ndigits)))
@@ -2863,6 +2841,9 @@ class ColumnExpr:
         Returns:
             ColumnExpr: Expression that evaluates to True (NULL/NaN) or False
         """
+        if self._evaluated_in_pandas():
+            return ColumnExpr(source=self, method_name="isnull")
+
         from .functions import Function
 
         # Wrap with toBool() to return bool dtype instead of uint8
@@ -2888,6 +2869,9 @@ class ColumnExpr:
         Returns:
             ColumnExpr: Expression that evaluates to True (not NULL/NaN) or False
         """
+        if self._evaluated_in_pandas():
+            return ColumnExpr(source=self, method_name="notnull")
+
         from .functions import Function
 
         # Wrap with toBool() to return bool dtype instead of uint8
@@ -2930,6 +2914,8 @@ class ColumnExpr:
             >>> ds.filter(ds['category'].isin(['A', 'B']))  # SQL-style
             >>> ds['category'].isin(['A', 'B']).to_pandas()  # Boolean Series
         """
+        if self._evaluated_in_pandas():
+            return ColumnExpr(source=self, method_name="isin", method_args=(values,))
         return LazyCondition(self._expr.isin(values), self._datastore)
 
     def notin(self, values) -> "LazyCondition":
@@ -2962,6 +2948,13 @@ class ColumnExpr:
             >>> ds['value'].between(10, 30).to_pandas()  # Boolean Series
             >>> ds['value'].between(10, 30, inclusive='neither')  # 10 < x < 30
         """
+        if self._evaluated_in_pandas():
+            return ColumnExpr(
+                source=self,
+                method_name="between",
+                method_args=(left, right),
+                method_kwargs=dict(inclusive=inclusive),
+            )
         return LazyCondition(
             self._expr.between(left, right, inclusive=inclusive), self._datastore
         )
@@ -3188,9 +3181,8 @@ class ColumnExpr:
 
         For all other forms - plain column expressions, computed expressions
         like ``ds['a'] + ds['b']``, and crucially **aggregated results** like
-        ``ds.groupby('g')['v'].sum() * 2`` (which propagate ``_groupby_fields``
-        downstream but are no longer a SeriesGroupBy) - iteration falls back to
-        iterating over the values of the executed Series.
+        ``ds.groupby('g')['v'].sum() * 2`` (no longer a SeriesGroupBy) -
+        iteration falls back to iterating over the values of the executed Series.
 
         Example:
             >>> # SeriesGroupBy form: yields (key, Series) per group
@@ -3206,18 +3198,7 @@ class ColumnExpr:
             ...     print(v)
         """
         # Only a "pure" ds.groupby(...)[col] ColumnExpr is a SeriesGroupBy.
-        # Other modes propagate _groupby_fields for downstream pushdown
-        # bookkeeping (some, like ``transform``, even re-copy ``_expr=Field``
-        # onto an op-mode result), but their iter must keep yielding scalar
-        # values to match pandas Series semantics. So we require that NONE of
-        # the derived-mode entry fields are set.
-        if (
-            self._groupby_fields
-            and isinstance(self._expr, Field)
-            and self._source is None
-            and self._op_type is None
-            and self._agg_func_name is None
-        ):
+        if self._groupby_fields and isinstance(self._expr, Field):
             return self._iter_groupby_series()
         return iter(self._execute())
 
@@ -3860,17 +3841,13 @@ class ColumnExpr:
                     groupby_cols.append(str(gf))
 
             # Use operation descriptor mode (preferred - safe from recursion)
-            result = ColumnExpr.from_groupby_transform_op(
+            return ColumnExpr.from_groupby_transform_op(
                 source=self,
                 groupby_cols=groupby_cols,
                 func=func,
                 args=args,
                 kwargs=kwargs,
             )
-            # Copy groupby fields for context
-            result._groupby_fields = self._groupby_fields
-            result._expr = self._expr  # Copy the expression (column reference)
-            return result
         else:
             # Regular transform without groupby
             return ColumnExpr(
@@ -4113,8 +4090,8 @@ class ColumnExpr:
         executes immediately and returns the scalar result to match pandas behavior.
         With groupby context, it returns a lazy ColumnExpr.
 
-        This helper ensures groupby_fields, groupby_as_index, and groupby_sort
-        are properly propagated to aggregation expressions.
+        The group keys stay on the grouped column: the aggregation reads them
+        from its source, and its own result is a Series, not grouped.
 
         Args:
             agg_func_name: SQL aggregate function name
@@ -4148,14 +4125,6 @@ class ColumnExpr:
             pandas_agg_func=pandas_agg_func,
             skipna=skipna,
             method_kwargs=method_kwargs or {},
-            # Inherit groupby parameters from source
-            groupby_fields=(
-                self._groupby_fields.copy() if self._groupby_fields else None
-            ),
-            groupby_as_index=self._groupby_as_index,
-            groupby_sort=self._groupby_sort,
-            groupby_dropna=self._groupby_dropna,
-            groupby_observed=self._groupby_observed,
         )
 
     def mean(
@@ -4500,7 +4469,7 @@ class ColumnExpr:
                     groupby_cols.append(str(gf))
 
             # Use operation descriptor mode (safe from recursion)
-            result = ColumnExpr(
+            return ColumnExpr(
                 datastore=self._datastore,
                 op_type="groupby_nth",
                 op_source=self,
@@ -4509,10 +4478,6 @@ class ColumnExpr:
                 op_kwargs={"dropna": dropna} if dropna is not None else {},
                 op_groupby_cols=groupby_cols,
             )
-            # Copy groupby fields for context
-            result._groupby_fields = self._groupby_fields
-            result._expr = self._expr
-            return result
         else:
             # Without groupby context, nth doesn't make sense
             raise AttributeError(
@@ -5685,7 +5650,7 @@ class ColumnExpr:
             and value is not None
             and method is None
             and limit is None
-            and self._expr is not None
+            and not self._evaluated_in_pandas()
             and not isinstance(value, (pd.Series, pd.DataFrame))
             and isinstance(value, (int, float))
         ):

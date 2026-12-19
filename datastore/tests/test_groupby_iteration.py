@@ -689,9 +689,9 @@ class TestSeriesGroupByIteration(unittest.TestCase):
             self.assertEqual(ds_s.tolist(), ps.tolist())
 
     def test_iter_after_aggregation_yields_scalar_values_not_subseries(self):
-        """Aggregated ColumnExprs propagate _groupby_fields downstream (for
-        SQL pushdown bookkeeping), but their iter must keep pandas Series
-        semantics - yielding scalar values, not (key, sub_series) pairs.
+        """An aggregated ColumnExpr is not grouped any more: its iter must keep
+        pandas Series semantics - yielding scalar values, not
+        (key, sub_series) pairs.
         Regression for the CI failure of ``test_arithmetic_on_groupby_result``.
         """
         pdf = pd.DataFrame(
@@ -705,11 +705,8 @@ class TestSeriesGroupByIteration(unittest.TestCase):
         self.assertEqual(list(ds_result), list(pd_result))
 
     def test_iter_after_groupby_transform_yields_scalar_values(self):
-        """``gb['col'].transform(...)`` returns an op-mode ColumnExpr that
-        manually re-copies ``_expr=Field`` and ``_groupby_fields`` from its
-        source. The judgement that selects SeriesGroupBy iteration must look
-        at the derived-mode entry fields (``_source``, ``_op_type``,
-        ``_agg_func_name``) and skip SeriesGroupBy iteration here.
+        """``gb['col'].transform(...)`` returns an op-mode ColumnExpr, which is a
+        Series of the transformed values and not a SeriesGroupBy.
 
         Regression for the CI failure of ``test_groupby_transform`` -
         previously this fell into the SeriesGroupBy branch and yielded

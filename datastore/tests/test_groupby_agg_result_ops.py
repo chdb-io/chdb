@@ -781,6 +781,73 @@ class TestColumnOpsAfterAggregation:
         assert_matches_pandas(chain(d, as_index), chain(self.FRAME.copy(), as_index))
 
 
+class TestSeriesMethodsOnGroupedResult:
+    """The result of ``groupby(...)[col].<method>()`` is a plain Series:
+    methods called on it read its values, not the rows of the source column,
+    and no longer work per group."""
+
+    FRAME = pd.DataFrame(
+        {"g": ["b", "a", "b", "c", "a", "b"], "v": [5, 3, 8, 1, 9, -2], "w": [0.25, np.nan, 2.5, 0.75, 4.0, -1.5]}
+    )
+
+    @pytest.mark.parametrize(
+        "chain",
+        [
+            pytest.param(lambda s: s.sum().max(), id="sum_max"),
+            pytest.param(lambda s: s.mean().mean(), id="mean_mean"),
+            pytest.param(lambda s: s.count().sum(), id="count_sum"),
+            pytest.param(lambda s: (s.sum() * 2).max(), id="arithmetic_max"),
+            pytest.param(lambda s: s.cumsum().max(), id="cumsum_max"),
+            pytest.param(lambda s: s.transform("mean").sum(), id="transform_sum"),
+            pytest.param(lambda s: s.nth(0).min(), id="nth_min"),
+        ],
+    )
+    @pytest.mark.parametrize("column", ["v", "w"])
+    def test_reduction_gives_a_scalar(self, source_kind, tmp_path, chain, column):
+        result = chain(make_source(self.FRAME, source_kind, tmp_path).groupby("g")[column])
+        assert np.isscalar(result)
+        assert result == pytest.approx(chain(self.FRAME.groupby("g")[column]))
+
+    @pytest.mark.parametrize(
+        "chain",
+        [
+            pytest.param(lambda s: s.mean().round(1), id="mean_round"),
+            pytest.param(lambda s: round(s.mean(), 1), id="mean_builtin_round"),
+            pytest.param(lambda s: s.min().abs(), id="min_abs"),
+            pytest.param(lambda s: s.sum().clip(0, 5), id="sum_clip"),
+            pytest.param(lambda s: s.sum() / s.sum().sum(), id="share_of_total"),
+            pytest.param(lambda s: s.mean() - s.mean().mean(), id="centred"),
+            pytest.param(lambda s: s.first().isna(), id="first_isna"),
+            pytest.param(lambda s: s.max().isin([8, 9, 4.0]), id="max_isin"),
+            pytest.param(lambda s: s.sum().between(1, 11), id="sum_between"),
+            pytest.param(lambda s: s.sum().agg(["min", "max"]), id="sum_agg"),
+            pytest.param(lambda s: s.sum().transform(lambda x: x * 2), id="sum_transform"),
+            pytest.param(lambda s: s.transform("mean").round(1), id="transform_round"),
+            pytest.param(lambda s: s.transform("sum").rank(), id="transform_rank"),
+            pytest.param(lambda s: s.transform("sum") > 5, id="transform_gt"),
+            pytest.param(lambda s: s.nth(0).cumsum(), id="nth_cumsum"),
+            pytest.param(lambda s: s.shift().isna(), id="shift_isna"),
+            pytest.param(lambda s: s.shift().notna(), id="shift_notna"),
+        ],
+    )
+    @pytest.mark.parametrize("column", ["v", "w"])
+    def test_series_method(self, source_kind, tmp_path, chain, column):
+        result = chain(make_source(self.FRAME, source_kind, tmp_path).groupby("g")[column])
+        assert_series_equal(result, chain(self.FRAME.groupby("g")[column]))
+
+    @pytest.mark.parametrize(
+        "mask",
+        [
+            pytest.param(lambda s: s.transform("sum") > 5, id="transform_gt"),
+            pytest.param(lambda s: s.transform("sum").between(5, 11), id="transform_between"),
+            pytest.param(lambda s: s.shift().notna(), id="shift_notna"),
+        ],
+    )
+    def test_as_row_filter(self, source_kind, tmp_path, mask):
+        d = make_source(self.FRAME, source_kind, tmp_path)
+        assert_matches_pandas(d[mask(d.groupby("g")["v"])], self.FRAME[mask(self.FRAME.groupby("g")["v"])])
+
+
 class TestMaskReadsPrecedingRows:
     """A where/mask applies to the rows a filter, sort or slice before it
     produced; what follows it reads the masked values."""
