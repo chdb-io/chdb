@@ -209,6 +209,17 @@ ruff check datastore --statistics
 cd datastore && python -m pytest tests/ -v --tb=short -x
 ```
 
+Workflow dependencies are pinned:
+
+- Every action a workflow uses must be recorded in
+  `.github/workflows/actions.lock`. After adding or bumping an action,
+  regenerate it with `gh actions-lock` and check it with
+  `gh actions-lock --verify`.
+- The wheel-build and external-ClickHouse workflows install pyenv from a
+  release tag checked against its commit. Newer Python patch releases
+  need a newer pyenv: bump `PYENV_GIT_TAG` and `PYENV_GIT_COMMIT`
+  together in all five workflows.
+
 ## Security
 
 - No secrets in test fixtures (see "Keep secrets out of test

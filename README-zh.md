@@ -34,7 +34,7 @@
 </div>
 
 ## 安装方式
-目前，chDB 只支持在 macOS（x86_64 和 ARM64）和 Linux 上的 Python 3.9+。
+Python 包支持 macOS、Linux（x86_64 / ARM64）上的 Python 3.9+。其他绑定的版本、发布状态和功能见[跨语言能力矩阵](README.md#language-binding-capability-matrix)；浏览器可试用实验性的 [WebAssembly 版本](https://wasm.chdb.io/)。
 ```bash
 pip install chdb
 ```

@@ -20,6 +20,8 @@ Execution Model:
 - to_df(): Return cached DataFrame if executed, otherwise execute SQL
 """
 
+import re
+import sys
 from copy import copy
 
 from .exceptions import ImmutableError
@@ -989,16 +991,30 @@ class PandasCompatMixin:
             return self._wrap_result(self._get_df().mask(cond, other=other, axis=axis, level=level))
 
     def query(self, expr, *, inplace=False, **kwargs):
-        """Query the DataFrame with a boolean expression.
+        """Query the DataFrame with a boolean expression (lazy operation).
 
-        Supports @variable references from the caller's scope.
+        Supports @variable references from the caller's scope; their values
+        are taken when query() is called, as pandas takes them.
         """
         if inplace:
             raise ImmutableError("DataStore")
-        # Increment level to account for DataStore call frame
-        # so pandas can find @variables in the caller's scope
-        kwargs["level"] = kwargs.pop("level", 0) + 1
-        return self._wrap_result(self._get_df().query(expr, **kwargs))
+        if not isinstance(expr, str):
+            raise ValueError(f"expr must be a string to be evaluated, {type(expr)} given")
+        from .lazy_ops import LazyQuery
+
+        # The query runs later, so take the names the expression may read
+        # from the caller's frame (``level`` frames further up) now.
+        frame = sys._getframe(kwargs.pop("level", 0) + 1)
+        try:
+            names = set(re.findall(r"[^\W\d]\w*", expr))
+            for key, scope in (("local_dict", frame.f_locals), ("global_dict", frame.f_globals)):
+                if kwargs.get(key) is None:
+                    kwargs[key] = {name: scope[name] for name in names if name in scope}
+        finally:
+            del frame
+        new_ds = copy(self)
+        new_ds._add_lazy_op(LazyQuery(expr, kwargs))
+        return new_ds
 
     # ========== Statistical Methods ==========
 
@@ -1687,8 +1703,31 @@ class PandasCompatMixin:
             return self._wrap_result(df.applymap(func, na_action=na_action, **kwargs))
 
     def pipe(self, func, *args, **kwargs):
-        """Apply chainable functions that expect Series or DataFrames."""
-        result = self._get_df().pipe(func, *args, **kwargs)
+        """Apply chainable functions that expect Series or DataFrames.
+
+        Like pandas, ``func`` is called with a shallow copy of this DataStore,
+        so the DataStore operations it applies stay lazy and in-place changes
+        don't reach this DataStore. A function that fails on the DataStore
+        because it needs a real DataFrame (e.g. ``pd.concat``) is called
+        again with the DataFrame.
+        """
+        if isinstance(func, tuple):
+            pipe_func, target = func
+            if target in kwargs:
+                raise ValueError(f"{target} is both the pipe target and a keyword argument")
+
+            def call(data):
+                return pipe_func(*args, **{**kwargs, target: data})
+
+        else:
+
+            def call(data):
+                return func(data, *args, **kwargs)
+
+        try:
+            result = call(copy(self))
+        except Exception:
+            result = self._get_df().pipe(func, *args, **kwargs)
         return self._wrap_result(result)
 
     def transform(self, func, axis=0, *args, **kwargs):
@@ -1919,6 +1958,7 @@ class PandasCompatMixin:
             and join == 'outer'
             and keys is None
             and not verify_integrity
+            and not sort
             and len(objs) >= 2
             and all(isinstance(obj, DataStore) for obj in objs)
         ):

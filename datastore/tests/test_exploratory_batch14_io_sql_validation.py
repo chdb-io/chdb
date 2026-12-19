@@ -38,6 +38,7 @@ class TestIOOperationsRoundTrip:
                 pd_read = pd.read_csv(f.name)
                 assert_datastore_equals_pandas(ds, pd_read)
             finally:
+                f.close()  # Windows cannot delete a file that is still open
                 os.unlink(f.name)
 
     def test_to_csv_with_filter(self):
@@ -54,6 +55,7 @@ class TestIOOperationsRoundTrip:
                 pd_read = pd.read_csv(f.name)
                 assert_datastore_equals_pandas(ds_filtered, pd_read)
             finally:
+                f.close()  # Windows cannot delete a file that is still open
                 os.unlink(f.name)
 
     def test_to_parquet_basic(self):
@@ -67,6 +69,7 @@ class TestIOOperationsRoundTrip:
                 pd_read = pd.read_parquet(f.name)
                 assert_datastore_equals_pandas(ds, pd_read)
             finally:
+                f.close()  # Windows cannot delete a file that is still open
                 os.unlink(f.name)
 
     def test_to_json_basic(self):

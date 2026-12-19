@@ -7,52 +7,71 @@ keywords: ['chdb', 'go', 'golang', 'embedded', 'clickhouse', 'sql', 'olap']
 doc_type: 'guide'
 ---
 
-chDB-go provides Go bindings for chDB, enabling you to run ClickHouse queries directly in your Go applications with zero external dependencies.
+chDB-go runs ClickHouse queries in-process. The default binding loads a shared native library without cgo; static linking is opt-in.
 
 ## Installation {#installation}
 
-<Steps>
-<Step title="Install libchdb" id="install-libchdb">
-
-First, install the chDB library:
+Install the stable module (Go 1.21+):
 
 ```bash
-curl -sL https://lib.chdb.io | bash
+go get github.com/chdb-io/chdb-go/v2@latest
 ```
 
-</Step>
-<Step title="Install chdb-go" id="install-chdb-go">
+Install [stable core v26.11.1](https://github.com/chdb-io/chdb-core/releases/tag/v26.11.1) for your platform and set `CHDB_LIB_PATH` to the absolute path of `libchdb.so`. Alternatively, import the separate [embedded-library module](https://github.com/chdb-io/chdb-go/tree/main/lib/embedded); it extracts its packaged shared library at runtime and is not static linking.
 
-Install the Go package:
+For the optional CLI:
 
 ```bash
-go install github.com/chdb-io/chdb-go@latest
+go install github.com/chdb-io/chdb-go/v2@latest
 ```
 
-Or add it to your `go.mod`:
+### Optional Arrow and native parameter APIs {#optional-arrow}
+
+Typed Arrow input, batch results and bulk insert require a separate RC module, Go 1.23+, cgo and core `v26.11.1`:
 
 ```bash
-go get github.com/chdb-io/chdb-go
+go get github.com/chdb-io/chdb-go/v2/arrow@latest
 ```
 
-</Step>
-</Steps>
+The Arrow module selects compatible root bindings with native named parameters (`{name:Type}`, including `sql.Named`). Positional `database/sql` arguments are interpolated; transactions and prepared statements are unsupported.
+
+Arrow uses C Data/C Stream with copies into native-owned input buffers. See the [Arrow guide](https://github.com/chdb-io/chdb-go/blob/main/v2/arrow/README.md) for types and lifetimes. If an embedded engine is older, point `CHDB_LIB_PATH` at the stable library above.
+
+### Static linking (experimental) {#static-linking}
+
+Static builds require cgo and a C toolchain on Linux or macOS (amd64/arm64). Install the static engine module:
+
+```bash
+go get go.chdb.io/chdb/static@latest
+```
+
+Add this import to the application:
+
+```go
+import _ "go.chdb.io/chdb/static"
+```
+
+```bash
+CGO_ENABLED=1 go build -tags chdb_static -o myapp .
+```
+
+The module supplies the engine and selects compatible root bindings. Do not combine it with `lib/embedded`; `CHDB_LIB_PATH` cannot override a statically linked engine.
 
 ## Usage {#usage}
 
 ### Command line interface {#cli}
 
-chDB-go includes a CLI for quick queries:
+chDB-go includes a CLI for quick queries. After `go install`, use `chdb-go` if Go's binary directory is on `PATH`; `./chdb-go` only applies when you built the executable in the current directory.
 
 ```bash
 # Simple query
-./chdb-go "SELECT 123"
+chdb-go "SELECT 123"
 
 # Interactive mode
-./chdb-go
+chdb-go
 
 # Interactive mode with persistent storage
-./chdb-go --path /tmp/chdb
+chdb-go --path /tmp/chdb
 ```
 
 ### Go Library - quick start {#quick-start}
@@ -66,7 +85,7 @@ package main
 
 import (
     "fmt"
-    "github.com/chdb-io/chdb-go/chdb"
+    "github.com/chdb-io/chdb-go/v2/chdb"
 )
 
 func main() {
@@ -75,6 +94,7 @@ func main() {
     if err != nil {
         panic(err)
     }
+    defer result.Free()
     fmt.Println(result)
 }
 ```
@@ -88,7 +108,7 @@ package main
 
 import (
     "fmt"
-    "github.com/chdb-io/chdb-go/chdb"
+    "github.com/chdb-io/chdb-go/v2/chdb"
 )
 
 func main() {
@@ -97,29 +117,40 @@ func main() {
     if err != nil {
         panic(err)
     }
-    defer session.Cleanup()
+    defer session.Close() // Preserve /tmp/chdb-data; Cleanup() deletes the data path.
 
     // Create database and table
-    _, err = session.Query(`
-        CREATE DATABASE IF NOT EXISTS testdb;
+    created, err := session.Query("CREATE DATABASE IF NOT EXISTS testdb")
+    if err != nil {
+        panic(err)
+    }
+    if created != nil {
+        created.Free()
+    }
+
+    table, err := session.Query(`
         CREATE TABLE IF NOT EXISTS testdb.test_table (
             id UInt32,
             name String
         ) ENGINE = MergeTree() ORDER BY id
-    `, "")
-    
+    `)
     if err != nil {
         panic(err)
     }
+    if table != nil {
+        table.Free()
+    }
 
     // Insert data
-    _, err = session.Query(`
+    inserted, err := session.Query(`
         INSERT INTO testdb.test_table VALUES 
         (1, 'Alice'), (2, 'Bob'), (3, 'Charlie')
-    `, "")
-    
+    `)
     if err != nil {
         panic(err)
+    }
+    if inserted != nil {
+        inserted.Free()
     }
 
     // Query data
@@ -127,7 +158,7 @@ func main() {
     if err != nil {
         panic(err)
     }
-    
+    defer result.Free()
     fmt.Println(result)
 }
 ```
@@ -142,7 +173,7 @@ package main
 import (
     "database/sql"
     "fmt"
-    _ "github.com/chdb-io/chdb-go/chdb/driver"
+    _ "github.com/chdb-io/chdb-go/v2/chdb/driver"
 )
 
 func main() {
@@ -168,6 +199,9 @@ func main() {
         }
         fmt.Printf("Count: %d\n", count)
     }
+    if err := rows.Err(); err != nil {
+        panic(err)
+    }
 }
 ```
 
@@ -181,7 +215,7 @@ package main
 import (
     "fmt"
     "log"
-    "github.com/chdb-io/chdb-go/chdb"
+    "github.com/chdb-io/chdb-go/v2/chdb"
 )
 
 func main() {
@@ -190,10 +224,10 @@ func main() {
     if err != nil {
         log.Fatal(err)
     }
-    defer session.Cleanup()
+    defer session.Close() // Preserve /tmp/chdb-stream; Cleanup() deletes the data path.
 
     // Execute a streaming query for large dataset
-    streamResult, err := session.QueryStreaming(
+    streamResult, err := session.QueryStream(
         "SELECT number, number * 2 as double FROM system.numbers LIMIT 1000000", 
         "CSV",
     )

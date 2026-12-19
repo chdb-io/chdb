@@ -813,6 +813,32 @@ class LazyAssignCallable(LazyOp):
         return f"Assign column '{self.column}' = {func_name}(df)"
 
 
+class LazyQuery(LazyOp):
+    """
+    Lazy ``query(expr)`` evaluated with pandas. ``kwargs`` are passed to
+    ``DataFrame.query()`` and hold the ``@variables`` of the caller's scope
+    as ``local_dict`` / ``global_dict``, taken when ``query()`` was called.
+
+    Example:
+        ds.query("b > @threshold")
+    """
+
+    def __init__(self, expr: str, kwargs: Dict[str, Any]):
+        super().__init__()
+        self.expr = expr
+        self.kwargs = kwargs
+
+    def execute(self, df: pd.DataFrame, context: "DataStore") -> pd.DataFrame:
+        self._log_execute("Query", repr(self.expr))
+        rows_before = len(df)
+        result = df.query(self.expr, **self.kwargs)
+        self._logger.debug("      -> Filtered: %d -> %d rows", rows_before, len(result))
+        return result
+
+    def describe(self) -> str:
+        return f"Query: {self.expr}"
+
+
 class LazyColumnSelection(LazyOp):
     """
     Lazy column selection: df[["col1", "col2"]]
