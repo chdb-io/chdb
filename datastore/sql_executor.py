@@ -3435,6 +3435,17 @@ class SQLExecutionEngine:
 
         return " ".join(parts)
 
+    def build_dataframe_sql(
+        self,
+        df: pd.DataFrame,
+        plan: "QueryPlan",
+        schema: Dict[str, str] = None,
+    ) -> str:
+        """Build SQL with the frame bound as __df__ and _row_id for row position."""
+        self.reads_dataframe = True
+        with row_position_scope("_row_id"):
+            return self._build_sql_for_dataframe(df, plan, schema)
+
     def execute_sql_on_dataframe(
         self,
         df: pd.DataFrame,
@@ -3457,13 +3468,7 @@ class SQLExecutionEngine:
         """
         from .executor import get_executor
 
-        schema = schema or {}
-
-        # Build SQL query using Python() table function; a row's position
-        # is the DataFrame's virtual _row_id
-        self.reads_dataframe = True
-        with row_position_scope("_row_id"):
-            sql = self._build_sql_for_dataframe(df, plan, schema)
+        sql = self.build_dataframe_sql(df, plan, schema)
 
         self._logger.debug(
             "  [SQL on DataFrame] Executing: %s",
