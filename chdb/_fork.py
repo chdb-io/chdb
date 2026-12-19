@@ -39,6 +39,7 @@ class ForkAfterInitError(RuntimeError):
 
 _engine_init_pid: Optional[int] = None
 _active_native_ops: int = 0
+_native_ops_lock = threading.Lock()
 _forked_after_init: bool = False
 _fork_parent_pid: Optional[int] = None
 _fork_child_pid: Optional[int] = None
@@ -341,6 +342,12 @@ def neutralize_handle(obj: Any, _seen: Optional[set[int]] = None) -> bool:
     if not isinstance(obj_dict, dict):
         return False
 
+    # Drop GC/exit-time cleanup callbacks (StreamingResult and ArrowBatchStream
+    # cancel their native stream from a weakref.finalize).
+    for val in list(obj_dict.values()):
+        if isinstance(val, weakref.finalize):
+            val.detach()
+
     # Reset per-instance locks (e.g. ArrowBatchStream._lock) so the child never
     # blocks on a lock held by a vanished parent thread.
     if "_lock" in obj_dict:
@@ -423,14 +430,14 @@ def _reset_python_state_in_child(engine_was_initialized: bool) -> bool:
 
     chdb_mod = _chdb_module or sys.modules.get("chdb")
     if chdb_mod is not None:
-        new_lock = threading.Lock()
-        new_event = threading.Event()
-        chdb_mod.g_conn_lock = new_lock
-        chdb_mod.g_arrow_stream_active = new_event
-        arrow_mod = sys.modules.get("chdb.arrow")
-        if arrow_mod is not None:
-            arrow_mod.g_conn_lock = new_lock
-            arrow_mod.g_arrow_stream_active = new_event
+        chdb_mod.g_conn_lock = threading.RLock()
+        chdb_mod._udf_lock = threading.Lock()
+        pool = getattr(chdb_mod, "_memory_pool", None)
+        if pool is not None:
+            idle = pool.reset_after_fork()
+            if idle:
+                _leaked_post_fork_handles.extend(idle)
+                had_open_handle = True
 
     tool_mod = sys.modules.get("chdb.agents.tool")
     if tool_mod is not None:
@@ -445,13 +452,20 @@ def _reset_python_state_in_child(engine_was_initialized: bool) -> bool:
 
     ds_exec_mod = sys.modules.get("datastore.executor")
     if ds_exec_mod is not None:
+        ds_exec_mod._executor_lock = threading.Lock()
         global_exec = getattr(ds_exec_mod, "_global_executor", None)
         if global_exec is not None:
-            conn = getattr(global_exec, "connection", None)
-            if conn is not None and engine_was_initialized:
-                if neutralize_handle(conn):
-                    had_open_handle = True
+            # One ':memory:' connection per thread; read the slots directly,
+            # since the `connection` property would create one under a lock.
+            if engine_was_initialized:
+                for slot in list(global_exec._thread_slots.values()):
+                    if neutralize_handle(slot.conn):
+                        had_open_handle = True
             ds_exec_mod._global_executor = None
+
+    ds_tf_mod = sys.modules.get("datastore.table_functions")
+    if ds_tf_mod is not None:
+        ds_tf_mod._PYTHON_DATAFRAME_LOCK = threading.Lock()
 
     durable_mod = sys.modules.get("chdb.durable.engine")
     if durable_mod is not None:
@@ -463,24 +477,31 @@ def _reset_python_state_in_child(engine_was_initialized: bool) -> bool:
 def _handle_detected_fork(current_pid: int) -> None:
     """Transition state when a fork is detected after engine initialization."""
     global _active_native_ops, _forked_after_init, _fork_parent_pid, _fork_child_pid
-    global _needs_fast_exit_on_shutdown, _live_handles
+    global _needs_fast_exit_on_shutdown, _live_handles, _native_ops_lock
 
+    _native_ops_lock = threading.Lock()
     had_active_ops = _active_native_ops > 0
     _active_native_ops = 0
 
     engine_was_initialized = _engine_init_pid is not None or _forked_after_init
-    had_open_handle = _reset_python_state_in_child(engine_was_initialized)
+    if engine_was_initialized:
+        # Set before resetting state: dropping references below can run close()
+        # or __del__ on wrappers, which must neutralize instead of closing.
+        if not _forked_after_init:
+            _fork_parent_pid = _engine_init_pid
+        _forked_after_init = True
+        _fork_child_pid = current_pid
+
+    try:
+        had_open_handle = _reset_python_state_in_child(engine_was_initialized)
+    except Exception:
+        had_open_handle = True
 
     refs = list(_live_handles.values())
     _live_handles = {}
 
     if not engine_was_initialized:
         return
-
-    if not _forked_after_init:
-        _fork_parent_pid = _engine_init_pid
-    _forked_after_init = True
-    _fork_child_pid = current_pid
 
     seen: set[int] = set()
     for ref in refs:
@@ -537,12 +558,14 @@ def native_operation():
     """Track an active native engine call so a concurrent fork() is detected."""
     global _active_native_ops
     mark_engine_initialized()
-    _active_native_ops += 1
+    with _native_ops_lock:
+        _active_native_ops += 1
     try:
         yield
     finally:
-        if _active_native_ops > 0:
-            _active_native_ops -= 1
+        with _native_ops_lock:
+            if _active_native_ops > 0:
+                _active_native_ops -= 1
 
 
 def _wrap_guarded(fn):
@@ -625,7 +648,7 @@ def patch_sqlitelike(module: Any) -> None:
             orig = getattr(stream_cls, name, None)
             if callable(orig):
                 setattr(stream_cls, name, _wrap_guarded(orig))
-        for name in ("cancel", "close"):
+        for name in ("cancel", "close", "__del__"):
             orig = getattr(stream_cls, name, None)
             if callable(orig):
                 setattr(stream_cls, name, _wrap_safe_close(orig))

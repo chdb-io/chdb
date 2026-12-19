@@ -472,6 +472,97 @@ assert os.waitstatus_to_exitcode(status) == 0, status
         )
         assert "ARROW_STREAM_CHILD_OK" in proc.stdout
 
+    def test_open_streaming_query_across_fork_child_exits_cleanly(self):
+        """An open send_query() stream, which a GC finalizer would cancel, does not hang the child."""
+        proc = _assert_ok(
+            """
+import gc
+import os
+import sys
+import chdb
+
+conn = chdb.connect()
+stream = conn.send_query("SELECT number FROM numbers(1000000)", "CSV")
+assert stream.fetch() is not None
+
+pid = os.fork()
+if pid == 0:
+    try:
+        stream.fetch()
+    except RuntimeError as e:
+        assert "fork" in str(e).lower(), str(e)
+    else:
+        raise AssertionError("stream.fetch() should fail fast")
+    del stream
+    gc.collect()
+    sys.exit(3)
+
+_, status = os.waitpid(pid, 0)
+assert os.waitstatus_to_exitcode(status) == 3, status
+while stream.fetch() is not None:
+    pass
+stream.close()
+assert conn.query("SELECT 5", "CSV").bytes().strip() == b"5"
+conn.close()
+print("STREAMING_QUERY_OK")
+"""
+        )
+        assert "STREAMING_QUERY_OK" in proc.stdout
+
+    def test_datastore_thread_connections_across_fork(self):
+        """DataStore's per-thread connections of live parent threads are detached in the child."""
+        proc = _assert_ok(
+            """
+import os
+import sys
+import threading
+import pandas as pd
+import chdb
+from datastore import DataStore
+from datastore import executor as executor_mod
+
+def run_query():
+    ds = DataStore(pd.DataFrame({"x": [1, 2, 3, 4]}))
+    assert list(ds[ds["x"] > 2]["x"]) == [3, 4]
+
+ready = threading.Barrier(4)
+release = threading.Event()
+
+def worker():
+    run_query()
+    ready.wait()
+    release.wait()
+
+threads = [threading.Thread(target=worker) for _ in range(3)]
+for t in threads:
+    t.start()
+ready.wait()
+run_query()
+inherited = executor_mod._global_executor
+assert len(inherited._thread_slots) == 4, inherited._thread_slots
+
+pid = os.fork()
+if pid == 0:
+    try:
+        run_query()
+    except RuntimeError as e:
+        assert "fork" in str(e).lower(), str(e)
+    else:
+        raise AssertionError("DataStore should fail fast")
+    inherited.close()
+    sys.exit(0)
+
+_, status = os.waitpid(pid, 0)
+release.set()
+for t in threads:
+    t.join()
+assert os.waitstatus_to_exitcode(status) == 0, status
+run_query()
+print("DATASTORE_THREADS_OK")
+"""
+        )
+        assert "DATASTORE_THREADS_OK" in proc.stdout
+
     def test_nested_forks(self):
         """Both (no-init -> fork -> init -> fork) and (init -> fork -> fork) behave safely."""
         proc = _assert_ok(

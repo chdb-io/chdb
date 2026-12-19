@@ -68,6 +68,13 @@ class _ArrowStreamCleanup:
         self.closed = False
 
     def close(self):
+        if _fork.is_forked_after_init():
+            # Cancelling or releasing to the pool deadlocks after fork().
+            _fork.neutralize_handle(self.conn)
+            _fork.neutralize_handle(self.result)
+            self.conn = self.result = self.on_close = None
+            self.closed = True
+            return
         with self.lock:
             if self.closed:
                 return
