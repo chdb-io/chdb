@@ -3452,7 +3452,20 @@ class SQLExecutionEngine:
         plan: "QueryPlan",
         schema: Dict[str, str] = None,
     ) -> pd.DataFrame:
-        """Execute the plan against an in-memory frame via Python()."""
+        """
+        Execute a SQL segment on an existing DataFrame using chDB's Python() table function.
+
+        This enables SQL execution on intermediate DataFrames in the pipeline,
+        supporting true SQL-Pandas-SQL interleaving.
+
+        Args:
+            df: Input DataFrame to query
+            plan: QueryPlan for this SQL segment
+            schema: Column schema for type-aware SQL generation
+
+        Returns:
+            Result DataFrame after SQL execution
+        """
         from .executor import get_executor
 
         sql = self.build_dataframe_sql(df, plan, schema)

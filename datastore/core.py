@@ -2750,6 +2750,15 @@ class DataStore(PandasCompatMixin):
                     return SQLBuildResult(engine.build_dataframe_sql(frame, plan, schema))
             return SQLBuildResult("SELECT * FROM __df__")
 
+        # A SQL source's first segment:
+        # - SQL: return that segment's SQL.
+        # - Pandas (cost-aware planner, e.g. ORDER BY without LIMIT): the
+        #   executor first materializes data via a plain
+        #   ``SELECT * FROM source``, so return None and let the caller
+        #   render that. Returning a later SQL-on-DataFrame segment would be
+        #   misleading - its FROM is ``Python(__df__)``, not the original
+        #   source.
+        # - No segments: same fallback.
         if not segments or not segments[0].is_sql() or segments[0].plan is None:
             return None
         return engine.build_sql_from_plan(segments[0].plan, schema)
@@ -9867,8 +9876,10 @@ class DataStore(PandasCompatMixin):
         one query: its SQL is the first step only, run on the source before
         the pandas steps and the SQL steps on their result. ``explain()``
         shows every step, and ``execute()`` runs the whole pipeline.
-        Replay an in-memory query with ``Connection.query_df(sql, frame)`` to
-        bind ``__df__``. A pandas-first frame pipeline previews the source.
+
+        SQL that reads a DataFrame source as ``__df__`` replays with
+        ``Connection.query_df(sql, frame)``. When pandas runs first on the
+        frame, that SQL is ``SELECT * FROM __df__``.
 
         Args:
             quote_char: Quote character for identifiers
