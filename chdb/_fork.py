@@ -239,6 +239,26 @@ def _install_sys_exit_wrapper() -> None:
     sys.exit = _tracked_exit
 
 
+def _forked_by_multiprocessing() -> bool:
+    """Return True in a worker started by multiprocessing's "fork" method.
+
+    Such a worker leaves through ``os._exit()`` and never runs this process's
+    ``atexit`` handlers, so tracking its exit status would only slow it down
+    (``sys.settrace`` makes Python code several times slower).
+    """
+    popen_fork = sys.modules.get("multiprocessing.popen_fork")
+    launch = getattr(getattr(popen_fork, "Popen", None), "_launch", None)
+    launch_code = getattr(launch, "__code__", None)
+    if launch_code is None:
+        return False
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code is launch_code:
+            return True
+        frame = frame.f_back
+    return False
+
+
 def _install_child_exit_hook() -> None:
     """Track exit status in a forked child that must bypass C++ teardown.
 
@@ -527,7 +547,8 @@ def _handle_detected_fork(current_pid: int) -> None:
 
     if had_active_ops or had_open_handle:
         _needs_fast_exit_on_shutdown = True
-        _install_child_exit_hook()
+        if not _forked_by_multiprocessing():
+            _install_child_exit_hook()
 
 
 def _after_fork_in_child() -> None:

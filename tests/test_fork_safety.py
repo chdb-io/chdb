@@ -563,6 +563,38 @@ print("DATASTORE_THREADS_OK")
         )
         assert "DATASTORE_THREADS_OK" in proc.stdout
 
+    def test_multiprocessing_fork_worker_after_init_skips_exit_tracking(self):
+        """multiprocessing fork workers never run atexit, so they get no exit-status tracer."""
+        proc = _assert_ok(
+            """
+import multiprocessing
+import sys
+import chdb
+
+def _worker(n):
+    from chdb import _fork as fork_mod
+    try:
+        chdb.query("SELECT 1", "CSV")
+    except RuntimeError as e:
+        assert "fork" in str(e).lower(), str(e)
+    else:
+        raise AssertionError("chdb.query should fail fast in the worker")
+    mon = getattr(sys, "monitoring", None)
+    monitored = mon is not None and any(mon.get_tool(i) == "chdb_fork_exit" for i in range(6))
+    traced = fork_mod._trace_fn is not None and sys.gettrace() is fork_mod._trace_fn
+    return (fork_mod.should_fast_exit_on_shutdown(), monitored or traced, n * 2)
+
+assert chdb.query("SELECT 1", "CSV").bytes().strip() == b"1"
+ctx = multiprocessing.get_context("fork")
+with ctx.Pool(2) as pool:
+    results = pool.map(_worker, [1, 2, 3])
+assert results == [(True, False, 2), (True, False, 4), (True, False, 6)], results
+assert chdb.query("SELECT 2", "CSV").bytes().strip() == b"2"
+print("MP_FORK_NO_TRACER_OK")
+"""
+        )
+        assert "MP_FORK_NO_TRACER_OK" in proc.stdout
+
     def test_nested_forks(self):
         """Both (no-init -> fork -> init -> fork) and (init -> fork -> fork) behave safely."""
         proc = _assert_ok(
