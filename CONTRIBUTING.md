@@ -220,6 +220,12 @@ Workflow dependencies are pinned:
   need a newer pyenv: bump `PYENV_GIT_TAG` and `PYENV_GIT_COMMIT`
   together in all five workflows.
 
+`.github/workflows/plumber.yml` checks the workflows with
+[Plumber](https://github.com/getplumber/plumber) and fails when they
+score under 85/100. Its job log lists each finding and how to fix it;
+`.plumber.yaml` turns off the controls that only repository settings
+can satisfy.
+
 ## Security
 
 - No secrets in test fixtures (see "Keep secrets out of test
