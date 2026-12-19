@@ -260,6 +260,22 @@ class Executor:
         """Close all owned connections across threads."""
         if not self._owns_connection:
             return
+        import chdb
+
+        fork_mod = getattr(chdb, "_fork", None)
+        if fork_mod is not None and fork_mod.is_forked_after_init():
+            # Threads that held these locks did not survive fork(); detach the
+            # inherited connections without native teardown.
+            self._closed = True
+            slots = list(self._thread_slots.values())
+            self._thread_slots.clear()
+            self._retired_slot_ids.clear()
+            for slot in slots:
+                if slot.finalizer is not None:
+                    slot.finalizer.detach()
+                slot.retired = True
+                fork_mod.neutralize_handle(slot.conn)
+            return
         with self._lock:
             self._closed = True
             slots = list(self._thread_slots.values())

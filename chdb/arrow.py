@@ -11,7 +11,7 @@ import uuid
 import weakref
 from typing import Any, Callable, Mapping, Sequence
 
-from . import ChdbError, _chdb, _memory_pool
+from . import ChdbError, _chdb, _fork, _memory_pool
 from ._pool import (
     classify_sql as _classify_sql,
     is_memory_path as _is_memory_path,
@@ -37,6 +37,7 @@ def _require_native_arrow_methods(conn) -> None:
 
 
 def _native_connection(path: str, settings: Mapping[str, Any] | None):
+    _fork.mark_engine_initialized()
     conn_str = _connection_string(path, settings)
     conn = _chdb.connect(conn_str)
     try:
@@ -67,6 +68,13 @@ class _ArrowStreamCleanup:
         self.closed = False
 
     def close(self):
+        if _fork.is_forked_after_init():
+            # Cancelling or releasing to the pool deadlocks after fork().
+            _fork.neutralize_handle(self.conn)
+            _fork.neutralize_handle(self.result)
+            self.conn = self.result = self.on_close = None
+            self.closed = True
+            return
         with self.lock:
             if self.closed:
                 return
@@ -103,11 +111,13 @@ class ArrowBatchStream:
         self._lock = self._cleanup.lock
         self._closed = False
         self._finalizer = weakref.finalize(self, self._cleanup.close)
+        _fork.track_handle(self)
 
     def __iter__(self):
         return self
 
     def __next__(self):
+        _fork.check_fork_safety()
         with self._lock:
             if self._closed or self._cleanup.closed:
                 raise StopIteration
@@ -130,6 +140,9 @@ class ArrowBatchStream:
             return batch
 
     def close(self):
+        if _fork.is_forked_after_init():
+            _fork.neutralize_handle(self)
+            return
         with self._lock:
             if self._closed:
                 return
@@ -205,8 +218,9 @@ class ArrowSession:
     """
 
     def __init__(self, path: str = "", *, settings: Mapping[str, Any] | None = None):
+        _fork.check_fork_safety()
         conn_str = _connection_string(path, settings)
-        with _memory_pool.user_connection_setup(conn_str) as claim:
+        with _fork.native_operation(), _memory_pool.user_connection_setup(conn_str) as claim:
             self._conn = _native_connection(path, settings)
             self._pool_token = (
                 claim.bind(self)
@@ -216,6 +230,7 @@ class ArrowSession:
         self._active: weakref.ReferenceType[ArrowBatchStream] | None = None
         self._sources: set[ArrowSource] = set()
         self._closed = False
+        _fork.track_handle(self)
 
     def _active_stream(self) -> ArrowBatchStream | None:
         if self._active is None:
@@ -226,6 +241,7 @@ class ArrowSession:
         return stream
 
     def _ready(self):
+        _fork.check_fork_safety()
         if self._closed:
             raise RuntimeError("ArrowSession is closed")
         if self._active_stream() is not None:
@@ -318,6 +334,9 @@ class ArrowSession:
         return result.rows_written()
 
     def close(self):
+        if _fork.is_forked_after_init():
+            _fork.neutralize_handle(self)
+            return
         if self._closed:
             return
         try:
@@ -351,26 +370,28 @@ def connect(path: str = "", *, settings: Mapping[str, Any] | None = None) -> Arr
 def query_arrow(sql: str, *, path: str = "", params: Mapping[str, Any] | None = None,
                 settings: Mapping[str, Any] | None = None, options: Mapping[str, bool] | None = None):
     """Execute one query and return a ``pyarrow.Table`` without Arrow IPC."""
+    _fork.check_fork_safety()
     if _native_connection is _DEFAULT_NATIVE_CONNECTION:
         if not settings and _is_memory_path(path):
             sql_class = "READ_ONLY"
             had_error = True
-            conn, gen, owner_tid = _memory_pool.borrow()
-            try:
-                sql_class = _classify_sql(conn, sql)
-                _require_native_arrow_methods(conn)
-                reader = conn.query_arrow_reader(sql, params=dict(params or {}), options=dict(options or {}))
+            with _fork.native_operation():
+                conn, gen, owner_tid = _memory_pool.borrow()
                 try:
-                    table = reader.read_all()
+                    sql_class = _classify_sql(conn, sql)
+                    _require_native_arrow_methods(conn)
+                    reader = conn.query_arrow_reader(sql, params=dict(params or {}), options=dict(options or {}))
+                    try:
+                        table = reader.read_all()
+                    finally:
+                        reader.close()
+                    had_error = False
+                    return table
                 finally:
-                    reader.close()
-                had_error = False
-                return table
-            finally:
-                _memory_pool.release(conn, gen, owner_tid, sql_class=sql_class, had_error=had_error)
+                    _memory_pool.release(conn, gen, owner_tid, sql_class=sql_class, had_error=had_error)
 
         conn_str = _connection_string(path, settings)
-        with _memory_pool.transient_connection(conn_str) as ctx:
+        with _fork.native_operation(), _memory_pool.transient_connection(conn_str) as ctx:
             conn = ctx.conn
             ctx.mark_dirty_if_mutating(_classify_sql(conn, sql))
             _require_native_arrow_methods(conn)
@@ -388,20 +409,22 @@ def query_arrow_batches(sql: str, *, path: str = "", params: Mapping[str, Any] |
                         settings: Mapping[str, Any] | None = None,
                         options: Mapping[str, bool] | None = None) -> ArrowBatchStream:
     """Return a closable batch iterator; use ``with`` for early termination."""
+    _fork.check_fork_safety()
     if (
         _native_connection is _DEFAULT_NATIVE_CONNECTION
         and not settings
         and _is_memory_path(path)
     ):
         sql_class = "READ_ONLY"
-        conn, gen = _memory_pool.borrow_stream()
-        try:
-            sql_class = _classify_sql(conn, sql)
-            _require_native_arrow_methods(conn)
-            result = conn.send_query_arrow(sql, params=dict(params or {}), options=dict(options or {}))
-        except BaseException:
-            _memory_pool.release_stream(conn, gen, sql_class=sql_class, had_error=True)
-            raise
+        with _fork.native_operation():
+            conn, gen = _memory_pool.borrow_stream()
+            try:
+                sql_class = _classify_sql(conn, sql)
+                _require_native_arrow_methods(conn)
+                result = conn.send_query_arrow(sql, params=dict(params or {}), options=dict(options or {}))
+            except BaseException:
+                _memory_pool.release_stream(conn, gen, sql_class=sql_class, had_error=True)
+                raise
 
         state = {"exhausted": False, "errored": False}
 
@@ -428,7 +451,7 @@ def query_arrow_batches(sql: str, *, path: str = "", params: Mapping[str, Any] |
             raise
 
     conn_str = _connection_string(path, settings)
-    with _memory_pool.user_connection_setup(conn_str) as claim:
+    with _fork.native_operation(), _memory_pool.user_connection_setup(conn_str) as claim:
         conn = _native_connection(path, settings)
         try:
             result = conn.send_query_arrow(sql, params=dict(params or {}), options=dict(options or {}))

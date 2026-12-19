@@ -462,6 +462,29 @@ class MemoryConnectionPool:
 
         self._finish_closing_memory(conns)
 
+    def reset_after_fork(self) -> list[Any]:
+        """Reinitialize the pool in a forked child and return its idle handles.
+
+        Threads that held the lock or borrowed handles did not survive fork().
+        The returned handles must never be closed: the engine's threads are gone
+        too, so native teardown would deadlock.
+        """
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        handles, self._idle = self._idle, []
+        self._in_use = 0
+        self._in_use_by_thread = {}
+        self._closing_memory = 0
+        self._catalog_dirty = False
+        self._generation += 1
+        self._switch_waiters = 0
+        self._user_memory_conns = 0
+        self._active_non_memory_paths = {}
+        self._transient_paths = {}
+        self._transient_by_thread = {}
+        self._transient_exclusive_options = 0
+        return handles
+
     def _wait_and_drain_for_target(
         self, conn_str: Optional[str], *, claim_mode: str = "none"
     ) -> Tuple[str, bool, bool]:

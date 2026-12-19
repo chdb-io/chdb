@@ -104,6 +104,12 @@ from ._pool import (  # noqa: E402
 _memory_pool = _MemoryConnectionPool(_chdb)
 _install_subpackage_hooks(_memory_pool)
 
+# Installed after the pool hooks, so the fork guards wrap the pool's
+# sqlitelike instrumentation and fail fast before it takes any pool lock.
+from . import _fork  # noqa: E402
+
+_fork.install(sys.modules[__name__], _chdb)
+
 if callable(getattr(_chdb, "engine_version", None)):
     engine_version = str(_chdb.engine_version())
 
@@ -135,7 +141,16 @@ def _close_open_connections():
             pass
 
 
-atexit.register(_close_open_connections)
+def _on_process_exit():
+    if _fork.should_fast_exit_on_shutdown():
+        _fork.fast_exit_child()
+        return
+    if _fork.is_forked_after_init():
+        return
+    _close_open_connections()
+
+
+atexit.register(_on_process_exit)
 
 chdb_version = tuple(__version__.split("."))
 
@@ -198,6 +213,7 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
         ChdbError: If the SQL query execution fails
     """
     global g_udf_path
+    _fork.check_fork_safety()
     params = params or {}
     options = dict(options or {})
     with _udf_lock:
@@ -238,27 +254,28 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
     if progress_mode != "auto" and _is_memory_path(conn_str):
         sql_class = "READ_ONLY"
         had_error = True
-        conn, gen, owner_tid = _memory_pool.borrow()
-        try:
-            sql_class = _classify_sql(conn, sql)
-            if lower_output_format in _df_format:
-                res = conn.query_df(sql, params=params)
+        with _fork.native_operation():
+            conn, gen, owner_tid = _memory_pool.borrow()
+            try:
+                sql_class = _classify_sql(conn, sql)
+                if lower_output_format in _df_format:
+                    res = conn.query_df(sql, params=params)
+                else:
+                    res = conn.query(sql, output_format, params=params)
+            except RuntimeError as e:
+                if isinstance(e, ChdbError):
+                    raise
+                raise ChdbError(str(e)) from e.with_traceback(None)
             else:
-                res = conn.query(sql, output_format, params=params)
-        except RuntimeError as e:
-            if isinstance(e, ChdbError):
-                raise
-            raise ChdbError(str(e)) from e.with_traceback(None)
-        else:
-            if lower_output_format not in _df_format and res.has_error():
-                raise ChdbError(res.error_message())
-            out = result_func(res)
-            had_error = False
-            return out
-        finally:
-            _memory_pool.release(conn, gen, owner_tid, sql_class=sql_class, had_error=had_error)
+                if lower_output_format not in _df_format and res.has_error():
+                    raise ChdbError(res.error_message())
+                out = result_func(res)
+                had_error = False
+                return out
+            finally:
+                _memory_pool.release(conn, gen, owner_tid, sql_class=sql_class, had_error=had_error)
 
-    with _memory_pool.transient_connection(conn_str) as ctx:
+    with _fork.native_operation(), _memory_pool.transient_connection(conn_str) as ctx:
         conn = ctx.conn
         ctx.mark_dirty_if_mutating(_classify_sql(conn, sql))
         progress_callback = None
@@ -325,12 +342,14 @@ def _import_udf_decorator(name):
 
 def __getattr__(name):
     if name == "engine_version":
-        ver = _memory_pool.resolve_engine_version(core_version)
+        with _fork.native_operation():
+            ver = _memory_pool.resolve_engine_version(core_version)
         globals()["engine_version"] = ver
         return ver
     if name in _lazy_submodules:
         module = importlib.import_module(f"{__name__}.{name}")
         globals()[name] = module
+        _fork.ensure_sqlitelike_patched()
         return module
     if name in _udf_decorators:
         decorator = _import_udf_decorator(name)
@@ -345,8 +364,10 @@ def __dir__():
 
 
 def connect(*args, **kwargs):
+    _fork.check_fork_safety()
     from .state import connect as _connect
 
+    _fork.ensure_sqlitelike_patched()
     return _connect(*args, **kwargs)
 
 for _name in _udf_decorators:
