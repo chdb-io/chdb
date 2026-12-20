@@ -2884,7 +2884,7 @@ class PandasCompatMixin:
 
         # Create a copy (immutable pattern)
         new_ds = copy(self)
-        new_ds._add_lazy_op(LazyAddPrefix(prefix))
+        new_ds._add_lazy_op(LazyAddPrefix(prefix, axis=axis))
         return new_ds
 
     def add_suffix(self, suffix, axis=None):
@@ -2895,7 +2895,7 @@ class PandasCompatMixin:
 
         # Create a copy (immutable pattern)
         new_ds = copy(self)
-        new_ds._add_lazy_op(LazyAddSuffix(suffix))
+        new_ds._add_lazy_op(LazyAddSuffix(suffix, axis=axis))
         return new_ds
 
     def align(self, other, **kwargs):
