@@ -619,9 +619,26 @@ def _build_split(expr, sep: str = None, n: int = -1, expand: bool = False, regex
 
     if sep is None:
         # Default: split by whitespace (pandas behavior)
-        return Function('splitByWhitespace', safe_expr, alias=alias)
+        parts = Function('splitByWhitespace', safe_expr)
     else:
-        return Function('splitByString', Literal(sep), safe_expr, alias=alias)
+        parts = Function('splitByString', Literal(sep), safe_expr)
+
+    # n <= 0 means no limit (pandas behavior). RE2 caps a repetition at 1000.
+    if n is None or n <= 0 or (sep is None and n > 1000):
+        parts.alias = alias
+        return parts
+
+    # Keep the first n parts and the untouched remainder of the string as the last one
+    head = Function('arraySlice', parts, Literal(1), Literal(n))
+    if sep is None:
+        pattern = '(?s)^[[:space:]]*(?:[^[:space:]]+[[:space:]]+){%d}(.*)$' % n
+        rest = Function('extract', safe_expr, Literal(pattern))
+    else:
+        rest = Function('arrayStringConcat', Function('arraySlice', parts, Literal(n + 1)), Literal(sep))
+    has_rest = Function('greater', Function('length', parts), Literal(n))
+    # Not an if(): the evaluator doesn't restore missing values after a conditional
+    tail = Function('arraySlice', Function('array', rest), Literal(1), has_rest)
+    return Function('arrayConcat', head, tail, alias=alias)
 
 
 # ---------- Additional Pandas .str methods ----------
