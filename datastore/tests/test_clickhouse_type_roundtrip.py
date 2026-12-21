@@ -20,6 +20,7 @@ Types tested:
 
 import ipaddress
 import uuid
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -27,6 +28,7 @@ import pytest
 
 from datastore import DataStore
 from tests.test_utils import assert_datastore_equals_pandas
+from tests.xfail_markers import chdb_exact_decimals
 
 
 class TestClickHouseTypeRoundTrip:
@@ -78,6 +80,7 @@ class TestClickHouseTypeRoundTrip:
         finally:
             self._cleanup(ds, conn, "t_decimal")
 
+    @pytest.mark.skipif(chdb_exact_decimals(), reason="chdb-core 26.12 returns decimal.Decimal values")
     def test_decimal_maps_to_float64(self):
         """Decimal(18,4) maps to float64 dtype in pandas."""
         ds, conn = self._setup_table(
@@ -91,6 +94,36 @@ class TestClickHouseTypeRoundTrip:
         finally:
             self._cleanup(ds, conn, "t_decimal_dt")
 
+    @pytest.mark.skipif(not chdb_exact_decimals(), reason="chdb-core before 26.12 returns float64")
+    def test_decimal_maps_to_decimal_objects(self):
+        """Decimal(18,4) reads as an object column of decimal.Decimal, as pandas reads it through pyarrow."""
+        ds, conn = self._setup_table(
+            "t_decimal_obj",
+            "CREATE TABLE t_decimal_obj (val Decimal(18,4)) ENGINE = Memory",
+            "INSERT INTO t_decimal_obj VALUES (1.0)",
+        )
+        try:
+            df = self._read_df(ds)
+            assert df["val"].dtype == object
+            assert df["val"].iloc[0] == Decimal("1.0000")
+        finally:
+            self._cleanup(ds, conn, "t_decimal_obj")
+
+    @pytest.mark.skipif(not chdb_exact_decimals(), reason="chdb-core before 26.12 returns float64")
+    def test_decimal_large_value_is_exact(self):
+        """Decimal(18,4) keeps values that float64 cannot represent, such as 99999999999999.9999."""
+        ds, conn = self._setup_table(
+            "t_decimal_exact",
+            "CREATE TABLE t_decimal_exact (val Decimal(18,4)) ENGINE = Memory",
+            "INSERT INTO t_decimal_exact VALUES (99999999999999.9999)",
+        )
+        try:
+            df = self._read_df(ds)
+            assert df["val"].iloc[0] == Decimal("99999999999999.9999")
+        finally:
+            self._cleanup(ds, conn, "t_decimal_exact")
+
+    @pytest.mark.skipif(chdb_exact_decimals(), reason="chdb-core 26.12 returns decimal.Decimal values")
     def test_decimal_large_value_precision_loss(self):
         """Decimal(18,4) with very large values may lose precision via float64.
 

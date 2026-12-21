@@ -699,3 +699,36 @@ def groupby_apply_compat(grouped, func, **kwargs):
         pd_result = groupby_apply_compat(df.groupby('category'), lambda x: x.sum())
     """
     return grouped.apply(func, include_groups=False, **kwargs)
+
+
+@lru_cache(maxsize=None)
+def chdb_keeps_raw_bytes() -> bool:
+    """Whether chdb-core stores a bytes value as its bytes (26.12 and later) rather than its repr."""
+    try:
+        import chdb
+
+        df = pd.DataFrame({"b": [b"ab"]})  # noqa: F841 - read by Python(df)
+        return str(chdb.query("SELECT b FROM Python(df)", "CSV")).strip() == '"ab"'
+    except Exception:
+        return False
+
+
+@lru_cache(maxsize=None)
+def chdb_exact_decimals() -> bool:
+    """Whether chdb-core returns Decimal columns as decimal.Decimal values (26.12 and later), not float64."""
+    try:
+        import chdb
+
+        return chdb.query("SELECT toDecimal64(1, 4) AS d", "DataFrame")["d"].dtype == object
+    except Exception:
+        return False
+
+
+# chdb-core 26.12 stores bytes values as their bytes (chdb-io/chdb#675), and chDB returns a String holding binary
+# data as str (valid UTF-8) or bytearray, not as the bytes it stores, so a bytes column that goes through SQL no
+# longer compares equal to pandas. See: https://github.com/chdb-io/chdb/issues/740
+chdb_binary_string_output = pytest.mark.xfail(
+    condition=chdb_keeps_raw_bytes(),
+    reason="chDB returns String columns holding binary data as str or bytearray, not bytes (#740)",
+    strict=True,
+)
