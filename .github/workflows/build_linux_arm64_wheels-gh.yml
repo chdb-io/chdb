@@ -108,7 +108,10 @@ jobs:
             fi
             python -m pip install --upgrade pip
             # pyarrow 25.0.0 corrupts parquet reads on linux-aarch64; remove this pin once a fixed pyarrow release is out
-            python -m pip install setuptools tox pandas "pyarrow<25" wheel pytest pytest-cov
+            # pyarrow's first Python 3.15 wheels are 26.0.0, past the 25.0.0 that pyarrow<25 avoids.
+            PYARROW="pyarrow<25"
+            if [[ "$version" == "3.15" ]]; then PYARROW="pyarrow!=25.0.0"; fi
+            python -m pip install setuptools tox pandas "$PYARROW" wheel pytest pytest-cov
             pyenv shell --unset
           done
       - uses: actions/checkout@v3.7.0
