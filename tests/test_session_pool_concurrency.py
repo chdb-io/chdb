@@ -26,6 +26,13 @@ import chdb
 from chdb import arrow, dbapi
 from chdb.agents import ChDBTool
 from chdb.session import Session
+from chdb.state import sqlitelike as _sqlitelike
+
+# chdb-core 26.12, which added Database, runs several active streams on one connection itself,
+# and chdb only tracks a connection's streams before it.
+_tracks_streams = unittest.skipUnless(
+    not hasattr(_sqlitelike, "Database"), "chdb-core 26.12 tracks a connection's streams itself"
+)
 
 
 def _run_subprocess(code: str, timeout: int = 120) -> subprocess.CompletedProcess:
@@ -565,6 +572,7 @@ class TestStreamingResultAndArrowStreamLifecycle(unittest.TestCase):
         gc.collect()
         self.assertEqual(chdb._memory_pool._in_use, 0)
 
+    @_tracks_streams
     def test_concurrent_send_query_on_single_connection_registers_latest_stream(self):
         with chdb.connect(":memory:") as conn:
             barrier = threading.Barrier(4)
@@ -603,6 +611,7 @@ class TestStreamingResultAndArrowStreamLifecycle(unittest.TestCase):
                         s.fetch()
             winner.close()
 
+    @_tracks_streams
     def test_reentrant_cyclic_stream_gc_on_same_connection_does_not_deadlock(self):
         with chdb.connect(":memory:") as conn:
             stream1 = conn.send_query("SELECT number FROM numbers(100000)", "CSV")

@@ -922,77 +922,105 @@ def _patch_sqlitelike(mod: Any, pool: MemoryConnectionPool) -> None:
             return False
         return True
 
-    def conn_init(self, connection_string: str):
-        with pool.user_connection_setup(connection_string) as claim:
-            orig_conn_init(self, connection_string)
-            token = claim.bind(self)
-            self._chdb_tracker = _ConnTracker(self._conn, token)
+    # The wrappers pass every argument through: chdb-core adds parameters (tables=, and the
+    # _raw_conn of Database.connect() in 26.12), and a fixed signature would refuse them.
+    strip_progress = getattr(Connection, "_strip_progress_mode", None)
 
-    def conn_query(self, query: str, format: str = "CSV", params=None):
+    # chdb-core 26.12, which added Database, runs concurrent queries and several active streams on
+    # one connection, and cancels an abandoned stream itself. The tracker keeps the one-stream rule
+    # of earlier releases: there it would run a connection's queries one at a time and end every
+    # stream but the newest. Only the pool's claim on the connection's path is kept.
+    track_streams = not hasattr(mod, "Database")
+
+    def conn_init(self, *args, **kwargs):
+        if kwargs.get("_raw_conn") is not None:
+            # Database.connect() (chdb-core 26.12) hands over a native connection to the
+            # database's own namespace. No connection string is opened here, and the engine runs
+            # that namespace alongside the shared `:memory:` one the pool serves.
+            orig_conn_init(self, *args, **kwargs)
+            return
+        connection_string = args[0] if args else kwargs.get("connection_string", ":memory:")
+        target = connection_string
+        if callable(strip_progress) and isinstance(connection_string, str):
+            # chdb-core takes progress=auto out of the string before it connects.
+            target = strip_progress(connection_string)[0]
+        with pool.user_connection_setup(target) as claim:
+            orig_conn_init(self, *args, **kwargs)
+            token = claim.bind(self)
+            if track_streams:
+                self._chdb_tracker = _ConnTracker(self._conn, token)
+            else:
+                self._chdb_pool_token = token
+
+    def conn_query(self, query, format="CSV", *args, **kwargs):
         tracker: Optional[_ConnTracker] = getattr(self, "_chdb_tracker", None)
         if tracker is None:
-            return orig_conn_query(self, query, format, params=params)
+            return orig_conn_query(self, query, format, *args, **kwargs)
+        params = args[0] if args else kwargs.get("params")
         tracker.enter_op(invalidates_stream=False)
         try:
             will_exec = _validate_preflight(self, query, format, params)
             if will_exec:
                 tracker.invalidate_stream()
-            res = orig_conn_query(self, query, format, params=params)
+            res = orig_conn_query(self, query, format, *args, **kwargs)
             if not will_exec:
                 tracker.invalidate_stream()
             return res
         finally:
             tracker.exit_op()
 
-    def conn_send_query(self, query: str, format: str = "CSV", params=None):
+    def conn_send_query(self, query, format="CSV", *args, **kwargs):
         tracker: Optional[_ConnTracker] = getattr(self, "_chdb_tracker", None)
         if tracker is None:
-            return orig_conn_send_query(self, query, format, params=params)
+            return orig_conn_send_query(self, query, format, *args, **kwargs)
+        params = args[0] if args else kwargs.get("params")
         tracker.enter_op(invalidates_stream=False)
         try:
             will_exec = _validate_preflight(self, query, format, params)
             if will_exec:
                 tracker.invalidate_stream()
-            stream = orig_conn_send_query(self, query, format, params=params)
+            stream = orig_conn_send_query(self, query, format, *args, **kwargs)
             stream._bind_tracker(tracker)
             return stream
         finally:
             tracker.exit_op()
 
-    def conn_send_insert(self, query: str, format: str = "CSV"):
+    def conn_send_insert(self, query, format="CSV", *args, **kwargs):
         tracker: Optional[_ConnTracker] = getattr(self, "_chdb_tracker", None)
         if tracker is None:
-            return orig_conn_send_insert(self, query, format)
+            return orig_conn_send_insert(self, query, format, *args, **kwargs)
         tracker.enter_op(invalidates_stream=False)
         try:
-            return orig_conn_send_insert(self, query, format)
+            return orig_conn_send_insert(self, query, format, *args, **kwargs)
         finally:
             tracker.exit_op()
 
-    def conn_close(self) -> None:
+    def conn_close(self, *args, **kwargs) -> None:
         tracker: Optional[_ConnTracker] = getattr(self, "_chdb_tracker", None)
         if tracker is not None:
             tracker.mark_closing()
         try:
-            orig_conn_close(self)
+            orig_conn_close(self, *args, **kwargs)
         finally:
             if tracker is not None:
                 tracker.finish_close()
+            else:
+                token = getattr(self, "_chdb_pool_token", None)
+                if token is not None:
+                    token.release()
 
     Connection.__init__ = conn_init
+    Connection.close = conn_close
+    if not track_streams:
+        return
     Connection.query = conn_query
     Connection.send_query = conn_send_query
     Connection.send_insert = conn_send_insert
-    Connection.close = conn_close
 
     orig_sr_init = StreamingResult.__init__
 
-    def sr_init(
-        self, c_result, conn, result_func, supports_record_batch, is_dataframe
-    ):
-        orig_sr_init(
-            self, c_result, conn, result_func, supports_record_batch, is_dataframe
-        )
+    def sr_init(self, *args, **kwargs):
+        orig_sr_init(self, *args, **kwargs)
         self._lock = threading.RLock()
         self._tracker: Optional[_ConnTracker] = None
         self._stream_state: Optional[_StreamState] = None
@@ -1117,19 +1145,20 @@ def _patch_session_state(mod: Any, pool: MemoryConnectionPool) -> None:
     orig_send_query = Session.send_query
     orig_send_insert = getattr(Session, "send_insert", None)
 
-    def session_query(self, sql, fmt="CSV", udf_path="", params=None):
+    # As in _patch_sqlitelike, pass every argument through (chdb-core 26.12 adds tables=).
+    def session_query(self, *args, **kwargs):
         if self._conn is None:
             from chdb._exceptions import ChdbError
 
             raise ChdbError("Session is closed.")
-        return orig_query(self, sql, fmt=fmt, udf_path=udf_path, params=params)
+        return orig_query(self, *args, **kwargs)
 
-    def session_send_query(self, sql, fmt="CSV", params=None):
+    def session_send_query(self, *args, **kwargs):
         if self._conn is None:
             from chdb._exceptions import ChdbError
 
             raise ChdbError("Session is closed.")
-        return orig_send_query(self, sql, fmt=fmt, params=params)
+        return orig_send_query(self, *args, **kwargs)
 
     Session.query = session_query
     Session.sql = session_query
@@ -1137,12 +1166,12 @@ def _patch_session_state(mod: Any, pool: MemoryConnectionPool) -> None:
 
     if orig_send_insert is not None:
 
-        def session_send_insert(self, query, fmt="CSV"):
+        def session_send_insert(self, *args, **kwargs):
             if self._conn is None:
                 from chdb._exceptions import ChdbError
 
                 raise ChdbError("Session is closed.")
-            return orig_send_insert(self, query, fmt=fmt)
+            return orig_send_insert(self, *args, **kwargs)
 
         Session.send_insert = session_send_insert
 
