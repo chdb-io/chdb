@@ -30,7 +30,7 @@ jobs:
     name: Test DataStore (macOS x86_64)
     runs-on: macos-15-intel
     if: ${{ !github.event.pull_request.draft }}
-    # One DataStore run per Python and pandas line, 11 with 3.15, takes 5 to 11 minutes each on
+    # One DataStore run per Python and pandas line, 10 with 3.15, takes 5 to 11 minutes each on
     # this runner, on top of half an hour of setup.
     timeout-minutes: 180
     steps:
