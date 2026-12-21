@@ -49,6 +49,7 @@ def test_pyproject_keeps_base_dependencies_and_defines_adbc_extra():
 
     assert pyproject["project"]["dependencies"] == [
         "chdb-core>=26.11.1",
+        "chdb-core>=26.12.0; python_version >= '3.15'",
         "pandas>=2.1.0",
         "pyarrow>=13.0.0",
     ]

@@ -46,7 +46,7 @@
 </div>
 
 ## Installation
-Currently, chDB supports Python 3.9+ on macOS and Linux (x86_64 and ARM64).
+Currently, chDB supports Python 3.9+ on macOS and Linux (x86_64 and ARM64), and on Windows x86_64 with chdb-core 26.12.0 or later (see [Windows](https://github.com/chdb-io/chdb-core#windows) for what it needs and what it lacks).
 ```bash
 pip install chdb
 ```
