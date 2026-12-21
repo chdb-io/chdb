@@ -60,7 +60,7 @@ jobs:
 
           INSTALLED=""
           set +e
-          for v in 3.10 3.11 3.12 3.13 3.14; do
+          for v in 3.10 3.11 3.12 3.13 3.14 3.15; do
             echo "=== Installing Python $v ==="
             if pyenv install "$v:latest"; then
               installed_version="$(plain_pyenv_version "$v")"
@@ -97,7 +97,7 @@ jobs:
             local pattern="${1//./\\.}"
             pyenv versions --bare 2>/dev/null | grep -E "^${pattern}\.[0-9]+$" | tail -1
           }
-          for version in 3.10 3.11 3.12 3.13 3.14; do
+          for version in 3.10 3.11 3.12 3.13 3.14 3.15; do
             PYTHON_VERSION="$(plain_pyenv_version "$version")"
             if [ -z "$PYTHON_VERSION" ]; then continue; fi
             echo "Installing dependencies for Python $PYTHON_VERSION"
@@ -140,7 +140,7 @@ jobs:
             pyenv versions --bare 2>/dev/null | grep -E "^${pattern}\.[0-9]+$" | tail -1
           }
 
-          for version in 3.10 3.11 3.12 3.13 3.14; do
+          for version in 3.10 3.11 3.12 3.13 3.14 3.15; do
             PYTHON_VERSION="$(plain_pyenv_version "$version")"
             if [ -z "$PYTHON_VERSION" ]; then
               echo "Python $version not available, skipping"
@@ -149,6 +149,9 @@ jobs:
             # pandas 3.x requires Python >= 3.11
             if [[ "$version" == "3.10" ]]; then
               PANDAS_CONSTRAINTS=("pandas<3.0")
+            elif [[ "$version" == "3.15" ]]; then
+              # No pandas 2.x release has Python 3.15 wheels.
+              PANDAS_CONSTRAINTS=("pandas>=3.0")
             else
               PANDAS_CONSTRAINTS=("pandas<3.0" "pandas>=3.0")
             fi
