@@ -63,26 +63,74 @@ except Exception:
 __chdb_core_version__ = core_version
 
 
-def _preload_chdb_with_deepbind():
-    if sys.platform != "linux":
-        return
-    import ctypes
+def _find_chdb_extension():
+    """The path of chdb-core's _chdb extension, or None."""
     import importlib.machinery
 
-    _RTLD_DEEPBIND = 0x00008
     for candidate_dir in [_this_dir] + [p for p in __path__ if p != _this_dir]:
         for suffix in importlib.machinery.EXTENSION_SUFFIXES:
             ext_path = os.path.join(candidate_dir, "_chdb" + suffix)
             if os.path.exists(ext_path):
-                try:
-                    ctypes.CDLL(ext_path, mode=sys.getdlopenflags() | _RTLD_DEEPBIND)
-                except OSError:
-                    pass
-                return
+                return ext_path
+    return None
+
+
+# Mirrored from chdb-core's __init__.py, which this file replaces. The stable-ABI module loads a
+# helper library built for each Python X.Y, named <prefix>X.Y<suffix> and found next to the
+# module, and its loader ends the process when the file is missing, as on a Python released
+# after the wheel was built. Checking first turns that into an ImportError.
+if sys.platform == "win32":
+    _HELPER_PREFIX, _HELPER_SUFFIX = "pybind11nonlimitedapi_chdb_", ".dll"
+elif sys.platform == "darwin":
+    _HELPER_PREFIX, _HELPER_SUFFIX = "libpybind11nonlimitedapi_chdb_", ".dylib"
+else:
+    _HELPER_PREFIX, _HELPER_SUFFIX = "libpybind11nonlimitedapi_chdb_", ".so"
+
+
+def _unsupported_python_error(package_dir):
+    """ImportError for a Python the module has no helper library for, or None."""
+    version = "%d.%d" % sys.version_info[:2]
+    helper = _HELPER_PREFIX + version + _HELPER_SUFFIX
+    if os.path.exists(os.path.join(package_dir, helper)):
+        return None
+    supported = sorted(
+        (name[len(_HELPER_PREFIX):-len(_HELPER_SUFFIX)] for name in os.listdir(package_dir)
+         if name.startswith(_HELPER_PREFIX) and name.endswith(_HELPER_SUFFIX)),
+        key=lambda v: tuple(int(part) for part in v.split(".") if part.isdigit()),
+    )
+    if supported:
+        supported_text = "It supports Python %s." % ", ".join(supported)
+    else:
+        supported_text = "It has no helper library for any Python version."
+    return ImportError(
+        "chdb-core %s does not support Python %s: %s is not in %s. %s"
+        % (core_version, version, helper, package_dir, supported_text))
+
+
+def _preload_chdb_with_deepbind(ext_path=None):
+    if sys.platform != "linux":
+        return
+    if ext_path is None:
+        ext_path = _find_chdb_extension()
+        if ext_path is None:
+            return
+    import ctypes
+
+    _RTLD_DEEPBIND = 0x00008
+    try:
+        ctypes.CDLL(ext_path, mode=sys.getdlopenflags() | _RTLD_DEEPBIND)
+    except OSError:
+        pass
 
 
 if sys.version_info[:2] >= (3, 7):
-    _preload_chdb_with_deepbind()
+    _ext_path = _find_chdb_extension()
+    # The stable-ABI module is _chdb.abi3.so, or _chdb.pyd on Windows.
+    if _ext_path is not None and os.path.basename(_ext_path) in ("_chdb.abi3.so", "_chdb.pyd"):
+        _error = _unsupported_python_error(os.path.dirname(_ext_path))
+        if _error is not None:
+            raise _error
+    _preload_chdb_with_deepbind(_ext_path)
     try:
         _chdb = importlib.import_module(__name__ + "._chdb")
     except ModuleNotFoundError as e:
@@ -194,7 +242,19 @@ from .progress_display import (  # noqa: E402
 )
 
 
-def query(sql, output_format="CSV", path="", udf_path="", params=None, options=None):
+def _result_error(res):
+    """The ChdbError for a failed result, with its error code where chdb-core reports one."""
+    error_code = getattr(res, "error_code", None)
+    if callable(error_code):
+        try:
+            return ChdbError(res.error_message(), error_code=error_code())
+        except TypeError:
+            # ChdbError takes error_code from chdb-core 26.12 on.
+            pass
+    return ChdbError(res.error_message())
+
+
+def query(sql, output_format="CSV", path="", udf_path="", params=None, options=None, tables=None):
     """Execute SQL query using chDB engine.
 
     Args:
@@ -205,6 +265,7 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
         udf_path: Path to User-Defined Functions directory
         params: Named query parameters matching placeholders like {key:Type}
         options: Connection options passed to ClickHouse as startup arguments
+        tables: Python objects for this query only, by name (chdb-core 26.12 and later)
 
     Returns:
         Query result in the specified format.
@@ -251,6 +312,11 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
     if lower_output_format in _arrow_format or lower_output_format in _polars_format:
         output_format = "Arrow"
 
+    # Only pass tables= when given: chdb-core before 26.12 does not take it.
+    query_kwargs = {"params": params}
+    if tables is not None:
+        query_kwargs["tables"] = tables
+
     if progress_mode != "auto" and _is_memory_path(conn_str):
         sql_class = "READ_ONLY"
         had_error = True
@@ -259,16 +325,16 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
             try:
                 sql_class = _classify_sql(conn, sql)
                 if lower_output_format in _df_format:
-                    res = conn.query_df(sql, params=params)
+                    res = conn.query_df(sql, **query_kwargs)
                 else:
-                    res = conn.query(sql, output_format, params=params)
+                    res = conn.query(sql, output_format, **query_kwargs)
             except RuntimeError as e:
                 if isinstance(e, ChdbError):
                     raise
                 raise ChdbError(str(e)) from e.with_traceback(None)
             else:
                 if lower_output_format not in _df_format and res.has_error():
-                    raise ChdbError(res.error_message())
+                    raise _result_error(res)
                 out = result_func(res)
                 had_error = False
                 return out
@@ -286,16 +352,16 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
 
         try:
             if lower_output_format in _df_format:
-                res = conn.query_df(sql, params=params)
+                res = conn.query_df(sql, **query_kwargs)
             else:
-                res = conn.query(sql, output_format, params=params)
+                res = conn.query(sql, output_format, **query_kwargs)
         except RuntimeError as e:
             if isinstance(e, ChdbError):
                 raise
             raise ChdbError(str(e)) from e.with_traceback(None)
         else:
             if lower_output_format not in _df_format and res.has_error():
-                raise ChdbError(res.error_message())
+                raise _result_error(res)
             return result_func(res)
         finally:
             if progress_callback is not None:
@@ -340,6 +406,32 @@ def _import_udf_decorator(name):
         return None
 
 
+# chdb-core's own __init__.py, which this file replaces, also exports its two-level database
+# API from 26.12 on. Resolved on first use, like connect(), so `import chdb` imports nothing more.
+# `open` stays out of __all__: `from chdb import *` would replace the builtin open().
+_state_exports = ("Database", "open")
+
+
+def _import_state_export(name):
+    """Return ``chdb.state.<name>``, or None when this chdb-core build lacks it."""
+    try:
+        value = getattr(importlib.import_module(f"{__name__}.state"), name)
+    except (ImportError, AttributeError):
+        return None
+    _fork.ensure_sqlitelike_patched()
+    if name == "open":
+        import functools
+
+        core_open = value
+
+        @functools.wraps(core_open)
+        def value(*args, **kwargs):
+            _fork.check_fork_safety()
+            return core_open(*args, **kwargs)
+
+    return value
+
+
 def __getattr__(name):
     if name == "engine_version":
         with _fork.native_operation():
@@ -356,11 +448,18 @@ def __getattr__(name):
         if decorator is not None:
             globals()[name] = decorator
             return decorator
+    if name in _state_exports:
+        value = _import_state_export(name)
+        if value is not None:
+            globals()[name] = value
+            return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__():
-    return sorted(set(globals().keys()) | _lazy_submodules | {"engine_version"})
+    names = set(globals().keys()) | _lazy_submodules | {"engine_version"}
+    names |= {name for name in _state_exports if _import_state_export(name) is not None}
+    return sorted(names)
 
 
 def connect(*args, **kwargs):
