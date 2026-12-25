@@ -163,13 +163,13 @@ def generate_column_expr_method(spec: FunctionSpec) -> Callable:
     The generated method wraps the result in ColumnExpr for chaining.
 
     Supports two modes:
-    1. Expression mode (_expr is not None): Apply function to expression directly
-    2. Method mode (_expr is None): Create a chained method-mode ColumnExpr
+    1. Expression mode: Apply function to expression directly
+    2. Other modes (a result computed in pandas): Create a chained method-mode ColumnExpr
 
     Example:
         # For spec with name='upper', generates:
         def upper(self, alias=None):
-            if self._expr is not None:
+            if not self._evaluated_in_pandas():
                 new_expr = self._expr.upper(alias=alias)
                 return ColumnExpr(new_expr, self._datastore)
             else:
@@ -193,7 +193,7 @@ def generate_column_expr_method(spec: FunctionSpec) -> Callable:
             isinstance(node, OpaqueValue) and not node.subquery
             for node in _child_nodes((args, kwargs))
         )
-        if self._expr is not None and not pandas_only_argument:
+        if not self._evaluated_in_pandas() and not pandas_only_argument:
             # Expression mode: apply builder to expression
             result = builder(self._expr, *args, **kwargs)
             return ColumnExpr(result, self._datastore)
