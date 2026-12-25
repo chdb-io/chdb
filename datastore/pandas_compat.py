@@ -1036,19 +1036,56 @@ class PandasCompatMixin:
             raise ImmutableError("DataStore")
         return self._wrap_result(self._get_df().clip(lower=lower, upper=upper, axis=axis, **kwargs))
 
-    def corr(self, method='pearson', min_periods=1, numeric_only=True):
-        """Compute pairwise correlation of columns."""
-        return self._get_df().corr(method=method, min_periods=min_periods, numeric_only=numeric_only)
+    def corr(self, method='pearson', min_periods=1, numeric_only=None):
+        """Compute pairwise correlation of columns.
 
-    def corrwith(self, other, axis=0, drop=False, method='pearson', numeric_only=True):
-        """Compute pairwise correlation."""
+        By default non-numeric columns are skipped, except Decimal columns,
+        which are converted to float as pandas does.
+        """
+        df = self._get_df()
+        if numeric_only is None:
+            df, numeric_only = self._decimals_to_float(df), True
+        return df.corr(method=method, min_periods=min_periods, numeric_only=numeric_only)
+
+    def corrwith(self, other, axis=0, drop=False, method='pearson', numeric_only=None):
+        """Compute pairwise correlation.
+
+        Decimal columns are handled as in corr().
+        """
         if hasattr(other, '_get_df'):
             other = other._get_df()
-        return self._get_df().corrwith(other, axis=axis, drop=drop, method=method, numeric_only=numeric_only)
+        df = self._get_df()
+        if numeric_only is None:
+            df, numeric_only = self._decimals_to_float(df), True
+            if isinstance(other, pd.DataFrame):
+                other = self._decimals_to_float(other)
+        return df.corrwith(other, axis=axis, drop=drop, method=method, numeric_only=numeric_only)
 
-    def cov(self, min_periods=None, ddof=1, numeric_only=True):
-        """Compute pairwise covariance of columns."""
-        return self._get_df().cov(min_periods=min_periods, ddof=ddof, numeric_only=numeric_only)
+    def cov(self, min_periods=None, ddof=1, numeric_only=None):
+        """Compute pairwise covariance of columns.
+
+        Decimal columns are handled as in corr().
+        """
+        df = self._get_df()
+        if numeric_only is None:
+            df, numeric_only = self._decimals_to_float(df), True
+        return df.cov(min_periods=min_periods, ddof=ddof, numeric_only=numeric_only)
+
+    @staticmethod
+    def _decimals_to_float(df):
+        """Return df with object columns that hold only Decimals cast to float64."""
+        positions = [
+            i
+            for i, dtype in enumerate(df.dtypes)
+            if dtype == object and pd.api.types.infer_dtype(df.iloc[:, i], skipna=True) == 'decimal'
+        ]
+        if not positions:
+            return df
+        df = df.copy(deep=False)
+        for i in positions:
+            column = df.iloc[:, i]
+            df.isetitem(i, column.where(column.notna(), float('nan')).astype('float64'))
+        return df
 
     def cummax(self, axis=0, skipna=True, **kwargs):
         """Return cumulative maximum over requested axis."""
