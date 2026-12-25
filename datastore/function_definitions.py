@@ -531,13 +531,25 @@ def _build_right(expr, n: int, alias=None):
     return Function('right', expr, Literal(n), alias=alias)
 
 
+def _pad_to_width(side, expr, width, fill, alias=None):
+    """Pad by characters; strings already at least `width` long are returned unchanged (pandas semantics)."""
+    from .functions import Function
+    from .expressions import Literal
+
+    width = max(width, 0)
+    padded = Function(f'{side}PadUTF8', expr, Literal(width), Literal(fill))
+    return Function(
+        'if', Function('greaterOrEquals', Function('lengthUTF8', expr), Literal(width)), expr, padded, alias=alias
+    )
+
+
 @register_function(
     name='pad',
-    clickhouse_name='leftPad',
+    clickhouse_name='leftPadUTF8',
     func_type=FunctionType.SCALAR,
     category=FunctionCategory.STRING,
     aliases=['leftPad', 'lpad'],
-    doc='Pad string to length with fill char. Maps to leftPad(s, length, fill).',
+    doc='Pad string on the left to length characters with fill char. Maps to leftPadUTF8(s, length, fill).',
 )
 def _build_pad(expr, length: int, fill: str = ' ', fillchar: str = None, alias=None):
     from .functions import Function
@@ -545,16 +557,16 @@ def _build_pad(expr, length: int, fill: str = ' ', fillchar: str = None, alias=N
 
     # Support both 'fill' and 'fillchar' (pandas uses fillchar)
     actual_fill = fillchar if fillchar is not None else fill
-    return Function('leftPad', expr, Literal(length), Literal(actual_fill), alias=alias)
+    return _pad_to_width('left', expr, length, actual_fill, alias=alias)
 
 
 @register_function(
     name='rpad',
-    clickhouse_name='rightPad',
+    clickhouse_name='rightPadUTF8',
     func_type=FunctionType.SCALAR,
     category=FunctionCategory.STRING,
     aliases=['rightPad'],
-    doc='Pad string on right to length with fill char. Maps to rightPad(s, length, fill).',
+    doc='Pad string on right to length characters with fill char. Maps to rightPadUTF8(s, length, fill).',
 )
 def _build_rpad(expr, length: int, fill: str = ' ', fillchar: str = None, alias=None):
     from .functions import Function
@@ -562,7 +574,7 @@ def _build_rpad(expr, length: int, fill: str = ' ', fillchar: str = None, alias=
 
     # Support both 'fill' and 'fillchar' (pandas uses fillchar)
     actual_fill = fillchar if fillchar is not None else fill
-    return Function('rightPad', expr, Literal(length), Literal(actual_fill), alias=alias)
+    return _pad_to_width('right', expr, length, actual_fill, alias=alias)
 
 
 @register_function(
@@ -674,62 +686,57 @@ def _build_swapcase(expr, alias=None):
     clickhouse_name='center',
     func_type=FunctionType.SCALAR,
     category=FunctionCategory.STRING,
-    doc='Center string in width. Maps to leftPad + rightPad combination.',
+    doc='Center string in width (by characters). Maps to leftPadUTF8 + rightPadUTF8 with pandas split of the padding.',
 )
 def _build_center(expr, width: int, fillchar: str = ' ', alias=None):
     from .functions import Function
     from .expressions import Literal
 
-    # Use leftPad and rightPad to center
-    return Function(
-        'leftPad',
-        Function('rightPad', expr, Literal(width), Literal(fillchar)),
+    width = max(width, 0)
+    # pandas: left = margin // 2 + (margin & width & 1), right = margin - left
+    str_len = Function('lengthUTF8', expr)
+    margin = Literal(width) - str_len
+    left = Function('intDiv', margin, Literal(2)) + Function('bitAnd', Function('bitAnd', margin, Literal(width)), Literal(1))
+    centered = Function(
+        'rightPadUTF8',
+        Function('leftPadUTF8', expr, str_len + left, Literal(fillchar)),
         Literal(width),
         Literal(fillchar),
-        alias=alias,
     )
+    return Function('if', Function('greaterOrEquals', str_len, Literal(width)), expr, centered, alias=alias)
 
 
 @register_function(
     name='ljust',
-    clickhouse_name='rightPad',
+    clickhouse_name='rightPadUTF8',
     func_type=FunctionType.SCALAR,
     category=FunctionCategory.STRING,
-    doc='Left justify string. Maps to rightPad(s, width, fill).',
+    doc='Left justify string. Maps to rightPadUTF8(s, width, fill).',
 )
 def _build_ljust(expr, width: int, fillchar: str = ' ', alias=None):
-    from .functions import Function
-    from .expressions import Literal
-
-    return Function('rightPad', expr, Literal(width), Literal(fillchar), alias=alias)
+    return _pad_to_width('right', expr, width, fillchar, alias=alias)
 
 
 @register_function(
     name='rjust',
-    clickhouse_name='leftPad',
+    clickhouse_name='leftPadUTF8',
     func_type=FunctionType.SCALAR,
     category=FunctionCategory.STRING,
-    doc='Right justify string. Maps to leftPad(s, width, fill).',
+    doc='Right justify string. Maps to leftPadUTF8(s, width, fill).',
 )
 def _build_rjust(expr, width: int, fillchar: str = ' ', alias=None):
-    from .functions import Function
-    from .expressions import Literal
-
-    return Function('leftPad', expr, Literal(width), Literal(fillchar), alias=alias)
+    return _pad_to_width('left', expr, width, fillchar, alias=alias)
 
 
 @register_function(
     name='zfill',
-    clickhouse_name='leftPad',
+    clickhouse_name='leftPadUTF8',
     func_type=FunctionType.SCALAR,
     category=FunctionCategory.STRING,
-    doc='Pad with zeros on the left. Maps to leftPad(s, width, \'0\').',
+    doc='Pad with zeros on the left. Maps to leftPadUTF8(s, width, \'0\').',
 )
 def _build_zfill(expr, width: int, alias=None):
-    from .functions import Function
-    from .expressions import Literal
-
-    return Function('leftPad', expr, Literal(width), Literal('0'), alias=alias)
+    return _pad_to_width('left', expr, width, '0', alias=alias)
 
 
 @register_function(

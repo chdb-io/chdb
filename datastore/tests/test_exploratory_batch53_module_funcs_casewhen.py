@@ -23,7 +23,6 @@ from tests.xfail_markers import (
     chdb_no_day_month_name,
     chdb_strftime_format_difference,
     chdb_pad_no_side_param,
-    chdb_center_implementation,
     chdb_startswith_no_tuple,
     limit_datastore_index_setter,
     chdb_python_table_rownumber_nondeterministic,
@@ -587,7 +586,6 @@ class TestStringAccessorAdvanced:
 
         assert_datastore_equals_pandas(ds_df, pd_df)
 
-    @chdb_center_implementation
     def test_str_center(self):
         """Test str.center() method."""
         pd_df = pd.DataFrame({'text': ['a', 'bb', 'ccc']})
