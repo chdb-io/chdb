@@ -6135,7 +6135,7 @@ class ColumnExprStringAccessor:
         else:
             _logger.debug("[Accessor] str.split -> chDB SQL")
             # Use SQL-based split (returns array)
-            result = self._base_accessor.split(pat, alias=None)
+            result = self._base_accessor.split(pat, n=n, alias=None)
             return ColumnExpr(result, self._column_expr._datastore)
 
     def extract(self, pat, flags=0, expand=True):
