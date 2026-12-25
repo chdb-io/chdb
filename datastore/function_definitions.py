@@ -531,6 +531,19 @@ def _build_right(expr, n: int, alias=None):
     return Function('right', expr, Literal(n), alias=alias)
 
 
+def _no_truncate_width(expr, width: int):
+    """Target length for pandas-style padding: never shorter than the value.
+
+    leftPad/rightPad cut strings longer than the target, pandas keeps them.
+    Lengths are in characters, so this pairs with leftPadUTF8/rightPadUTF8.
+    """
+    from .functions import Function
+    from .expressions import Literal
+
+    length = Function('toInt64', Function('lengthUTF8', expr))
+    return Function('greatest', length, Literal(width))
+
+
 @register_function(
     name='pad',
     clickhouse_name='leftPad',
@@ -545,7 +558,7 @@ def _build_pad(expr, length: int, fill: str = ' ', fillchar: str = None, alias=N
 
     # Support both 'fill' and 'fillchar' (pandas uses fillchar)
     actual_fill = fillchar if fillchar is not None else fill
-    return Function('leftPad', expr, Literal(length), Literal(actual_fill), alias=alias)
+    return Function('leftPadUTF8', expr, _no_truncate_width(expr, length), Literal(actual_fill), alias=alias)
 
 
 @register_function(
@@ -681,10 +694,11 @@ def _build_center(expr, width: int, fillchar: str = ' ', alias=None):
     from .expressions import Literal
 
     # Use leftPad and rightPad to center
+    target = _no_truncate_width(expr, width)
     return Function(
-        'leftPad',
-        Function('rightPad', expr, Literal(width), Literal(fillchar)),
-        Literal(width),
+        'leftPadUTF8',
+        Function('rightPadUTF8', expr, target, Literal(fillchar)),
+        target,
         Literal(fillchar),
         alias=alias,
     )
@@ -701,7 +715,7 @@ def _build_ljust(expr, width: int, fillchar: str = ' ', alias=None):
     from .functions import Function
     from .expressions import Literal
 
-    return Function('rightPad', expr, Literal(width), Literal(fillchar), alias=alias)
+    return Function('rightPadUTF8', expr, _no_truncate_width(expr, width), Literal(fillchar), alias=alias)
 
 
 @register_function(
@@ -715,7 +729,7 @@ def _build_rjust(expr, width: int, fillchar: str = ' ', alias=None):
     from .functions import Function
     from .expressions import Literal
 
-    return Function('leftPad', expr, Literal(width), Literal(fillchar), alias=alias)
+    return Function('leftPadUTF8', expr, _no_truncate_width(expr, width), Literal(fillchar), alias=alias)
 
 
 @register_function(
@@ -729,7 +743,7 @@ def _build_zfill(expr, width: int, alias=None):
     from .functions import Function
     from .expressions import Literal
 
-    return Function('leftPad', expr, Literal(width), Literal('0'), alias=alias)
+    return Function('leftPadUTF8', expr, _no_truncate_width(expr, width), Literal('0'), alias=alias)
 
 
 @register_function(
