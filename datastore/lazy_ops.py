@@ -941,45 +941,72 @@ class LazyRenameColumns(LazyOp):
 
 
 class LazyAddPrefix(LazyOp):
-    """Add prefix to all columns."""
+    """Add prefix to all column names, or to the row labels with axis=0."""
 
-    def __init__(self, prefix: str):
+    def __init__(self, prefix: str, axis=None):
         super().__init__()
         self.prefix = prefix
+        # pandas semantics: None means the columns of a DataFrame
+        self.axis = 1 if axis is None else pd.DataFrame._get_axis_number(axis)
 
     def transform_columns(self, columns: List[str]) -> List[str]:
         """Add prefix to all column names."""
+        if self.axis == 0:
+            return columns
         return [f"{self.prefix}{c}" for c in columns]
 
     def execute(self, df: pd.DataFrame, context: "DataStore") -> pd.DataFrame:
         self._log_execute("AddPrefix", f"prefix='{self.prefix}'")
-        result = df.add_prefix(self.prefix)
+        result = df.add_prefix(self.prefix, axis=self.axis)
         self._logger.debug("      -> New columns: %s", list(result.columns))
         return result
 
     def describe(self) -> str:
-        return f"Add prefix '{self.prefix}' to all columns"
+        target = "row labels" if self.axis == 0 else "all columns"
+        return f"Add prefix '{self.prefix}' to {target}"
 
 
 class LazyAddSuffix(LazyOp):
-    """Add suffix to all columns."""
+    """Add suffix to all column names, or to the row labels with axis=0."""
 
-    def __init__(self, suffix: str):
+    def __init__(self, suffix: str, axis=None):
         super().__init__()
         self.suffix = suffix
+        # pandas semantics: None means the columns of a DataFrame
+        self.axis = 1 if axis is None else pd.DataFrame._get_axis_number(axis)
 
     def transform_columns(self, columns: List[str]) -> List[str]:
         """Add suffix to all column names."""
+        if self.axis == 0:
+            return columns
         return [f"{c}{self.suffix}" for c in columns]
 
     def execute(self, df: pd.DataFrame, context: "DataStore") -> pd.DataFrame:
         self._log_execute("AddSuffix", f"suffix='{self.suffix}'")
-        result = df.add_suffix(self.suffix)
+        result = df.add_suffix(self.suffix, axis=self.axis)
         self._logger.debug("      -> New columns: %s", list(result.columns))
         return result
 
     def describe(self) -> str:
-        return f"Add suffix '{self.suffix}' to all columns"
+        target = "row labels" if self.axis == 0 else "all columns"
+        return f"Add suffix '{self.suffix}' to {target}"
+
+
+class LazyFilterLabels(LazyOp):
+    """Select rows by index label (DataFrame.filter with axis=0)."""
+
+    def __init__(self, items=None, like=None, regex=None):
+        super().__init__()
+        self.items = None if items is None else list(items)
+        self.like = like
+        self.regex = regex
+
+    def execute(self, df: pd.DataFrame, context: "DataStore") -> pd.DataFrame:
+        self._log_execute("FilterLabels", self.describe())
+        return df.filter(items=self.items, like=self.like, regex=self.regex, axis=0)
+
+    def describe(self) -> str:
+        return f"Filter row labels (items={self.items}, like={self.like!r}, regex={self.regex!r})"
 
 
 class LazyFillNA(LazyOp):

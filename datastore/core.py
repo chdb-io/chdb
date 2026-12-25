@@ -7409,8 +7409,9 @@ class DataStore(PandasCompatMixin):
             items: List of column names to select (pandas-style)
             like: Keep columns where column name contains this string (pandas-style)
             regex: Keep columns where column name matches this regex (pandas-style)
-            axis: Axis to filter on (0 for rows, 1 for columns). Default None.
-                  For pandas compatibility, axis=1 uses items/like/regex.
+            axis: Labels that items/like/regex match: 0/'index' for the row
+                  labels, 1/'columns' for the column names. Default None
+                  means the columns.
 
         Example:
             >>> # SQL-style row filtering
@@ -7428,8 +7429,14 @@ class DataStore(PandasCompatMixin):
         from .conditions import BinaryCondition
         from .expressions import Literal
 
-        # Check if pandas-style column filtering is requested
+        # Check if pandas-style label filtering is requested
         if items is not None or like is not None or regex is not None:
+            if axis is not None and pd.DataFrame._get_axis_number(axis) == 0:
+                from .lazy_ops import LazyFilterLabels
+
+                self._add_lazy_op(LazyFilterLabels(items, like, regex))
+                return self
+
             # Pandas-style: select columns by name
             df = self._execute()
             cols = df.columns.tolist()
