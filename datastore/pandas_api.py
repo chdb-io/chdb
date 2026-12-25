@@ -16,6 +16,7 @@ Usage:
 
 from __future__ import annotations
 
+import codecs
 from typing import TYPE_CHECKING
 
 # IMPORTANT: Save a reference to the real pandas module at import time.
@@ -41,6 +42,13 @@ def _get_datastore_class():
 
 
 # ========== IO Functions ==========
+
+def _is_utf8_encoding(encoding) -> bool:
+    """True only for encodings the native engine already reads as UTF-8."""
+    try:
+        return codecs.lookup(encoding).name == "utf-8"
+    except (LookupError, TypeError):
+        return False
 
 
 def read_csv(filepath_or_buffer, sep=",", **kwargs) -> "DataStoreType":
@@ -74,7 +82,8 @@ def read_csv(filepath_or_buffer, sep=",", **kwargs) -> "DataStoreType":
             - parse_dates: Columns to parse as dates (falls back to pandas)
             - true_values: Values to consider as True (falls back to pandas)
             - false_values: Values to consider as False (falls back to pandas)
-            - encoding: Encoding to use for reading (default 'utf-8')
+            - encoding: Encoding to use for reading (default 'utf-8';
+                non UTF-8 encodings fall back to pandas)
             - compression: Compression type ('infer', 'gzip', 'bz2', etc.)
             - quotechar: Character used to denote quoted strings
             - escapechar: Character used to escape other characters
@@ -150,6 +159,15 @@ def read_csv(filepath_or_buffer, sep=",", **kwargs) -> "DataStoreType":
         needs_pandas = True
     # List of header rows requires pandas (MultiIndex columns)
     if isinstance(header, list):
+        needs_pandas = True
+
+    # The native engine reads text as UTF-8 and has no encoding setting, so
+    # a non UTF-8 encoding must go through pandas or the bytes come back
+    # undecoded. encoding_errors likewise only pandas can honour.
+    encoding = kwargs.get("encoding")
+    if encoding is not None and not _is_utf8_encoding(encoding):
+        needs_pandas = True
+    if kwargs.get("encoding_errors") is not None:
         needs_pandas = True
 
     # Check for file-like objects (chDB needs file path)
