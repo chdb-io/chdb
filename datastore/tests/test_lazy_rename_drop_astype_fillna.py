@@ -1,0 +1,127 @@
+"""
+rename(), drop(), astype(), and fillna() stay lazy (issue #699).
+
+DataStore records these methods as lazy ops instead of calling _get_df()
+eagerly while building the pipeline.
+"""
+
+import pandas as pd
+import pytest
+
+import datastore.core as core
+from datastore import DataStore
+from tests.test_utils import assert_datastore_equals_pandas
+
+
+@pytest.fixture
+def execute_calls(monkeypatch):
+    calls = []
+    original = core.DataStore._execute
+
+    def counting_execute(self, *args, **kwargs):
+        calls.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(core.DataStore, "_execute", counting_execute)
+    return calls
+
+
+def _frame():
+    return pd.DataFrame(
+        {
+            "a": [1, 2, None],
+            "b": [1.5, None, 3.0],
+            "c": ["x", "y", "z"],
+        }
+    )
+
+
+@pytest.fixture
+def parquet_path(tmp_path):
+    path = str(tmp_path / "data.parquet")
+    _frame().to_parquet(path)
+    return path
+
+
+class TestLazyRenameDropAstypeFillna:
+    def test_rename_is_lazy(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path)
+        ds_result = ds.rename(columns={"a": "aa"})
+        assert len(execute_calls) == 0
+
+        pd_result = pd.read_parquet(parquet_path).rename(columns={"a": "aa"})
+        assert_datastore_equals_pandas(ds_result, pd_result)
+
+    def test_drop_is_lazy(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path)
+        ds_result = ds.drop(columns=["a"])
+        assert len(execute_calls) == 0
+
+        pd_result = pd.read_parquet(parquet_path).drop(columns=["a"])
+        assert_datastore_equals_pandas(ds_result, pd_result)
+
+    def test_drop_rows_is_lazy(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path)
+        ds_result = ds.drop(index=[0])
+        assert len(execute_calls) == 0
+
+        pd_result = pd.read_parquet(parquet_path).drop(index=[0])
+        assert_datastore_equals_pandas(ds_result, pd_result)
+
+    def test_drop_rows_and_columns_then_filter_by_dropped_column(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path)
+        ds2 = ds.drop(index=[0], columns=["a"])
+        assert len(execute_calls) == 0
+
+        ds_result = ds2[ds["a"] > 1]
+        pd_df = pd.read_parquet(parquet_path)
+        pd_result = pd_df.drop(index=[0], columns=["a"])[pd_df["a"] > 1]
+        assert_datastore_equals_pandas(ds_result, pd_result)
+
+    def test_astype_is_lazy(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path)
+        ds_result = ds.astype({"a": "float64"})
+        assert len(execute_calls) == 0
+
+        pd_result = pd.read_parquet(parquet_path).astype({"a": "float64"})
+        assert_datastore_equals_pandas(ds_result, pd_result)
+
+    def test_fillna_scalar_is_lazy(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path)
+        ds_result = ds.fillna(0)
+        assert len(execute_calls) == 0
+
+        pd_result = pd.read_parquet(parquet_path).fillna(0)
+        assert_datastore_equals_pandas(ds_result, pd_result)
+
+    def test_fillna_dict_is_lazy(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path)
+        ds_result = ds.fillna({"a": 0})
+        assert len(execute_calls) == 0
+
+        pd_result = pd.read_parquet(parquet_path).fillna({"a": 0})
+        assert_datastore_equals_pandas(ds_result, pd_result)
+
+    def test_fillna_method_is_lazy(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path)
+        ds_result = ds.fillna(method="ffill")
+        assert len(execute_calls) == 0
+
+        pd_result = pd.read_parquet(parquet_path).ffill()
+        assert_datastore_equals_pandas(ds_result, pd_result)
+
+    def test_chained_pipeline_is_lazy(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path)
+        ds_result = (
+            ds.fillna({"a": 0, "b": 0.0}).astype({"a": "int64"}).rename(columns={"a": "a_int"}).drop(columns=["c"])
+        )
+        assert len(execute_calls) == 0
+
+        pd_result = (
+            pd.read_parquet(parquet_path)
+            .fillna({"a": 0, "b": 0.0})
+            .astype({"a": "int64"})
+            .rename(columns={"a": "a_int"})
+            .drop(columns=["c"])
+        )
+        assert_datastore_equals_pandas(ds_result, pd_result)

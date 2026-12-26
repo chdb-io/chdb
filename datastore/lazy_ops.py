@@ -870,74 +870,173 @@ class LazyColumnSelection(LazyOp):
 
 
 class LazyDropColumns(LazyOp):
-    """Drop columns: df.drop(columns=[...])"""
+    """Drop specified labels from rows or columns: df.drop(...)"""
 
-    def __init__(self, columns: List[str]):
+    def __init__(
+        self,
+        columns=None,
+        *,
+        labels=None,
+        axis=0,
+        index=None,
+        level=None,
+        errors="raise",
+    ):
         super().__init__()
         self.columns = columns
+        self.labels = labels
+        self.axis = axis
+        self.index = index
+        self.level = level
+        self.errors = errors
+
+    @property
+    def drops_rows(self) -> bool:
+        return self.index is not None or (
+            self.labels is not None and self.axis in (0, "index")
+        )
 
     def transform_columns(self, columns: List[str]) -> List[str]:
         """Remove the dropped columns."""
-        return [c for c in columns if c not in self.columns]
+        drop_cols = self.columns
+        if drop_cols is None and self.labels is not None and self.axis in (1, "columns"):
+            drop_cols = self.labels
+        if drop_cols is None:
+            return columns
+        if isinstance(drop_cols, str) or not pd.api.types.is_list_like(drop_cols):
+            drop_set = {drop_cols}
+        else:
+            drop_set = set(drop_cols)
+        return [c for c in columns if c not in drop_set]
 
     def execute(self, df: pd.DataFrame, context: "DataStore") -> pd.DataFrame:
-        self._log_execute("DropColumns", f"columns={self.columns}")
-        result = df.drop(columns=self.columns)
+        self._log_execute(
+            "DropColumns",
+            f"labels={self.labels}, axis={self.axis}, index={self.index}, columns={self.columns}",
+        )
+        result = df.drop(
+            labels=self.labels,
+            axis=self.axis,
+            index=self.index,
+            columns=self.columns,
+            level=self.level,
+            errors=self.errors,
+        )
         self._logger.debug("      -> DataFrame shape after drop: %s", result.shape)
         return result
 
     def describe(self) -> str:
-        return f"Drop columns: {', '.join(self.columns)}"
+        if self.columns is not None and self.index is None and self.labels is None:
+            cols = (
+                [self.columns]
+                if isinstance(self.columns, str) or not pd.api.types.is_list_like(self.columns)
+                else list(self.columns)
+            )
+            return f"Drop columns: {', '.join(map(str, cols))}"
+        return f"Drop (labels={self.labels}, axis={self.axis}, index={self.index}, columns={self.columns})"
 
 
 class LazyRenameColumns(LazyOp):
-    """Rename columns: df.rename(columns={...})
+    """Rename columns or index labels: df.rename(...)
 
     Handles both regular columns and MultiIndex columns.
     For MultiIndex columns, pd.rename() doesn't work with tuple->string mappings,
     so we use direct column assignment instead.
     """
 
-    def __init__(self, mapping: Dict[str, str]):
+    def __init__(
+        self,
+        mapping: Optional[Dict[str, str]] = None,
+        *,
+        mapper=None,
+        index=None,
+        columns=None,
+        axis=None,
+        copy: bool = True,
+        level=None,
+        errors: str = "ignore",
+    ):
         super().__init__()
         self.mapping = mapping
+        self.mapper = mapper
+        self.index = index
+        self.columns = columns
+        self.axis = axis
+        self.copy = copy
+        self.level = level
+        self.errors = errors
 
     def transform_columns(self, columns: List[str]) -> List[str]:
         """Apply the rename mapping to column names."""
-        return [self.mapping.get(c, c) for c in columns]
+        if self.mapping is not None:
+            return [self.mapping.get(c, c) for c in columns]
+        col_mapper = (
+            self.columns
+            if self.columns is not None
+            else (self.mapper if self.axis in (1, "columns") else None)
+        )
+        if isinstance(col_mapper, dict):
+            return [col_mapper.get(c, c) for c in columns]
+        if callable(col_mapper):
+            return [col_mapper(c) for c in columns]
+        return columns
 
     def execute(self, df: pd.DataFrame, context: "DataStore") -> pd.DataFrame:
-        self._log_execute("RenameColumns", f"mapping={self.mapping}")
+        if self.mapping is not None:
+            self._log_execute("RenameColumns", f"mapping={self.mapping}")
 
-        # Check if we have MultiIndex columns that need renaming to flat strings
-        # This happens when user does: ds.columns = ['flat_name1', 'flat_name2', ...]
-        # after a groupby().agg() which creates MultiIndex columns
-        has_multiindex_to_flat = any(
-            isinstance(old, tuple) and isinstance(new, str)
-            for old, new in self.mapping.items()
-        )
+            # Check if we have MultiIndex columns that need renaming to flat strings
+            # This happens when user does: ds.columns = ['flat_name1', 'flat_name2', ...]
+            # after a groupby().agg() which creates MultiIndex columns
+            has_multiindex_to_flat = any(
+                isinstance(old, tuple) and isinstance(new, str)
+                for old, new in self.mapping.items()
+            )
 
-        if has_multiindex_to_flat:
-            # For MultiIndex -> flat string renaming, we need direct assignment
-            # because pd.rename() doesn't handle tuple->string mapping
-            new_columns = []
-            for col in df.columns:
-                if col in self.mapping:
-                    new_columns.append(self.mapping[col])
-                else:
-                    new_columns.append(col)
-            result = df.copy()
-            result.columns = new_columns
+            if has_multiindex_to_flat:
+                # For MultiIndex -> flat string renaming, we need direct assignment
+                # because pd.rename() doesn't handle tuple->string mapping
+                new_columns = []
+                for col in df.columns:
+                    if col in self.mapping:
+                        new_columns.append(self.mapping[col])
+                    else:
+                        new_columns.append(col)
+                result = df.copy()
+                result.columns = new_columns
+            else:
+                # Standard rename for regular columns
+                result = df.rename(columns=self.mapping)
         else:
-            # Standard rename for regular columns
-            result = df.rename(columns=self.mapping)
+            self._log_execute(
+                "RenameColumns",
+                f"mapper={self.mapper}, index={self.index}, columns={self.columns}, axis={self.axis}",
+            )
+            result = df.rename(
+                mapper=self.mapper,
+                index=self.index,
+                columns=self.columns,
+                axis=self.axis,
+                copy=self.copy,
+                level=self.level,
+                errors=self.errors,
+            )
 
         self._logger.debug("      -> New columns: %s", list(result.columns))
         return result
 
     def describe(self) -> str:
-        renames = ", ".join(f"{old}→{new}" for old, new in self.mapping.items())
-        return f"Rename columns: {renames}"
+        if self.mapping is not None:
+            renames = ", ".join(f"{old}→{new}" for old, new in self.mapping.items())
+            return f"Rename columns: {renames}"
+        parts = []
+        if self.columns is not None:
+            parts.append(f"columns={self.columns}")
+        elif self.mapper is not None:
+            parts.append(f"mapper={self.mapper}")
+        if self.index is not None:
+            parts.append(f"index={self.index}")
+        return f"Rename ({', '.join(parts)})"
 
 
 class LazyAddPrefix(LazyOp):
@@ -985,23 +1084,28 @@ class LazyAddSuffix(LazyOp):
 class LazyFillNA(LazyOp):
     """Fill NA values."""
 
-    def __init__(self, value, method=None):
+    def __init__(self, value=None, method=None, axis=None, limit=None):
         super().__init__()
         self.value = value
         self.method = method
+        self.axis = axis
+        self.limit = limit
 
     def execute(self, df: pd.DataFrame, context: "DataStore") -> pd.DataFrame:
-        self._log_execute("FillNA", f"value={self.value}, method={self.method}")
+        self._log_execute(
+            "FillNA",
+            f"value={self.value}, method={self.method}, axis={self.axis}, limit={self.limit}",
+        )
         # pandas 3.0 removed method parameter, use ffill()/bfill() instead
         if self.method is not None:
             if self.method == 'ffill' or self.method == 'pad':
-                result = df.ffill()
+                result = df.ffill(axis=self.axis, limit=self.limit)
             elif self.method == 'bfill' or self.method == 'backfill':
-                result = df.bfill()
+                result = df.bfill(axis=self.axis, limit=self.limit)
             else:
                 raise ValueError(f"Invalid fill method: {self.method}")
         else:
-            result = df.fillna(value=self.value)
+            result = df.fillna(value=self.value, axis=self.axis, limit=self.limit)
         return result
 
     def describe(self) -> str:
@@ -1071,13 +1175,15 @@ class LazyDistinct(LazyOp):
 class LazyAsType(LazyOp):
     """Cast column types."""
 
-    def __init__(self, dtype):
+    def __init__(self, dtype, copy: bool = True, errors: str = "raise"):
         super().__init__()
         self.dtype = dtype
+        self.copy = copy
+        self.errors = errors
 
     def execute(self, df: pd.DataFrame, context: "DataStore") -> pd.DataFrame:
-        self._log_execute("AsType", f"dtype={self.dtype}")
-        result = df.astype(self.dtype)
+        self._log_execute("AsType", f"dtype={self.dtype}, copy={self.copy}, errors={self.errors}")
+        result = df.astype(dtype=self.dtype, copy=self.copy, errors=self.errors)
         self._logger.debug("      -> New dtypes: %s", dict(result.dtypes))
         return result
 
