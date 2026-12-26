@@ -966,6 +966,12 @@ class LazyRenameColumns(LazyOp):
         self.level = level
         self.errors = errors
 
+    @property
+    def renames_index(self) -> bool:
+        return self.index is not None or (
+            self.mapper is not None and self.axis in (None, 0, "index")
+        )
+
     def transform_columns(self, columns: List[str]) -> List[str]:
         """Apply the rename mapping to column names."""
         if self.mapping is not None:

@@ -248,7 +248,9 @@ def _op_effect(op) -> tuple:
             effect = ("rows",)
         else:
             effect = ("columns",)
-    elif isinstance(op, (LazyAsType, LazyFillNA, LazyMask, LazyRenameColumns, LazyWhere)):
+    elif isinstance(op, LazyRenameColumns):
+        effect = ("other",) if op.renames_index else ("values",)
+    elif isinstance(op, (LazyAsType, LazyFillNA, LazyMask, LazyWhere)):
         effect = ("values",)
     cached = op.__dict__["_provenance_effect"] = (_token(op), effect)
     return cached

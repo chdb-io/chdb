@@ -1377,6 +1377,10 @@ class PandasCompatMixin:
             raise ImmutableError("DataStore")
         if method is not None and method not in ('ffill', 'pad', 'bfill', 'backfill'):
             raise ValueError(f"Invalid fill method: {method}")
+        from .pandas_col_compat import is_pandas_col_expression
+
+        if is_pandas_col_expression(value):
+            raise TypeError("fillna() does not support pandas.col() expressions as value")
         from .lazy_ops import LazyFillNA
 
         new_ds = copy(self)

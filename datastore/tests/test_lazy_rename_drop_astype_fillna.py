@@ -52,6 +52,26 @@ class TestLazyRenameDropAstypeFillna:
         pd_result = pd.read_parquet(parquet_path).rename(columns={"a": "aa"})
         assert_datastore_equals_pandas(ds_result, pd_result)
 
+    def test_rename_index_preserves_index_alignment(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path)
+        pd_df = pd.read_parquet(parquet_path)
+
+        ds_by_kw = ds.rename(index={0: 2, 2: 0})
+        ds_by_mapper = ds.rename({0: 2, 2: 0})
+        ds_unaligned = ds.rename(index={0: 100})
+        assert len(execute_calls) == 0
+
+        assert_datastore_equals_pandas(
+            ds_by_kw[ds["a"] > 1],
+            pd_df.rename(index={0: 2, 2: 0})[pd_df["a"] > 1],
+        )
+        assert_datastore_equals_pandas(
+            ds_by_mapper[ds["a"] > 1],
+            pd_df.rename({0: 2, 2: 0})[pd_df["a"] > 1],
+        )
+        with pytest.raises(pd.errors.IndexingError):
+            ds_unaligned[ds["a"] > 1].to_df()
+
     def test_drop_is_lazy(self, parquet_path, execute_calls):
         ds = DataStore.from_file(parquet_path)
         ds_result = ds.drop(columns=["a"])
