@@ -239,9 +239,18 @@ def _op_effect(op) -> tuple:
         effect = ("rows",)
     elif isinstance(op, (LazyColumnAssignment, LazyAssignCallable)):
         effect = ("assign", op.column)
-    elif isinstance(op, (LazyColumnSelection, LazyDropColumns)):
+    elif isinstance(op, LazyColumnSelection):
         effect = ("columns",)
-    elif isinstance(op, (LazyAsType, LazyFillNA, LazyMask, LazyRenameColumns, LazyWhere)):
+    elif isinstance(op, LazyDropColumns):
+        if op.drops_rows and op.columns is not None:
+            effect = ("other",)
+        elif op.drops_rows:
+            effect = ("rows",)
+        else:
+            effect = ("columns",)
+    elif isinstance(op, LazyRenameColumns):
+        effect = ("other",) if op.renames_index else ("values",)
+    elif isinstance(op, (LazyAsType, LazyFillNA, LazyMask, LazyWhere)):
         effect = ("values",)
     cached = op.__dict__["_provenance_effect"] = (_token(op), effect)
     return cached
