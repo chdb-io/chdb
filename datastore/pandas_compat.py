@@ -1314,16 +1314,16 @@ class PandasCompatMixin:
         from .lazy_ops import LazyDropColumns
 
         new_ds = copy(self)
-        new_ds._add_lazy_op(
-            LazyDropColumns(
-                columns=columns,
-                labels=labels,
-                axis=axis,
-                index=index,
-                level=level,
-                errors=errors,
-            )
+        drop_op = LazyDropColumns(
+            columns=columns,
+            labels=labels,
+            axis=axis,
+            index=index,
+            level=level,
+            errors=errors,
         )
+        new_ds._add_lazy_op(drop_op)
+        new_ds._computed_columns = {}
         return new_ds
 
     def drop_duplicates(self, subset=None, keep='first', inplace=False, ignore_index=False):
@@ -1385,6 +1385,7 @@ class PandasCompatMixin:
 
         new_ds = copy(self)
         new_ds._add_lazy_op(LazyFillNA(value=value, method=method, axis=axis, limit=limit))
+        new_ds._computed_columns = {}
         return new_ds
 
     def replace(self, to_replace=None, value=None, *, inplace=False, limit=None, regex=False, method=None):
@@ -1473,17 +1474,17 @@ class PandasCompatMixin:
         from .lazy_ops import LazyRenameColumns
 
         new_ds = shallow_copy(self)
-        new_ds._add_lazy_op(
-            LazyRenameColumns(
-                mapper=mapper,
-                index=index,
-                columns=columns,
-                axis=axis,
-                copy=copy,
-                level=level,
-                errors=errors,
-            )
+        rename_op = LazyRenameColumns(
+            mapper=mapper,
+            index=index,
+            columns=columns,
+            axis=axis,
+            copy=copy,
+            level=level,
+            errors=errors,
         )
+        new_ds._add_lazy_op(rename_op)
+        new_ds._computed_columns = {}
         return new_ds
 
     def rename_axis(self, mapper=None, *, index=None, columns=None, axis=None, copy=True, inplace=False):
@@ -2656,6 +2657,7 @@ class PandasCompatMixin:
 
         new_ds = shallow_copy(self)
         new_ds._add_lazy_op(LazyAsType(dtype=dtype, copy=copy, errors=errors))
+        new_ds._computed_columns = {}
         return new_ds
 
     def convert_dtypes(

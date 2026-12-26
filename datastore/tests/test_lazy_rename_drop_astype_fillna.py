@@ -145,3 +145,54 @@ class TestLazyRenameDropAstypeFillna:
             .drop(columns=["c"])
         )
         assert_datastore_equals_pandas(ds_result, pd_result)
+
+    def test_lazy_drop_columns_tuple_label_not_split(self):
+        from datastore.lazy_ops import LazyDropColumns
+
+        cols = [("a", "b"), "a", "b", "c"]
+        assert LazyDropColumns(columns=("a", "b")).transform_columns(cols) == ["a", "b", "c"]
+        assert LazyDropColumns(labels=("a", "b"), axis=1).transform_columns(cols) == ["a", "b", "c"]
+        assert LazyDropColumns(columns=["a", "b"]).transform_columns(["a", "b", "c"]) == ["c"]
+        assert LazyDropColumns(columns=("a", "b")).describe() == "Drop columns: ('a', 'b')"
+
+    def test_drop_rename_fillna_astype_clear_computed_columns(self, parquet_path, execute_calls):
+        ds = DataStore.from_file(parquet_path).select("a", "b")
+        ds["flag"] = ds["a"] > 1
+        assert "flag" in ds._get_accessible_columns()
+
+        pd_df = pd.read_parquet(parquet_path)[["a", "b"]]
+        pd_df["flag"] = pd_df["a"] > 1
+
+        ds_dropped_flag = ds.drop(columns=["flag"])
+        assert len(execute_calls) == 0
+        assert "flag" not in ds_dropped_flag._get_accessible_columns()
+        assert not ds_dropped_flag._is_column_accessible("flag")
+        assert "flag" in ds._computed_columns
+
+        ds_dropped_a = ds.drop(columns=["a"])
+        assert len(execute_calls) == 0
+        assert_datastore_equals_pandas(
+            ds_dropped_a[ds_dropped_a["flag"]],
+            pd_df.drop(columns=["a"])[pd_df["flag"]],
+        )
+
+        ds_renamed = ds.rename(columns={"a": "a_new", "flag": "flag_new"})
+        assert "flag" not in ds_renamed._get_accessible_columns()
+        assert "flag_new" in ds_renamed._get_accessible_columns()
+        assert_datastore_equals_pandas(
+            ds_renamed[ds_renamed["flag_new"]],
+            pd_df.rename(columns={"a": "a_new", "flag": "flag_new"})[pd_df["flag"]],
+        )
+
+        ds_filled = ds.fillna({"a": 100.0})
+        assert_datastore_equals_pandas(
+            ds_filled[ds_filled["flag"]],
+            pd_df.fillna({"a": 100.0})[pd_df["flag"]],
+        )
+
+        ds_cast = ds.astype({"a": "str"})
+        assert_datastore_equals_pandas(
+            ds_cast[ds_cast["flag"]],
+            pd_df.astype({"a": "str"})[pd_df["flag"]],
+        )
+        assert "flag" in ds._computed_columns

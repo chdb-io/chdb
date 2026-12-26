@@ -903,7 +903,7 @@ class LazyDropColumns(LazyOp):
             drop_cols = self.labels
         if drop_cols is None:
             return columns
-        if isinstance(drop_cols, str) or not pd.api.types.is_list_like(drop_cols):
+        if isinstance(drop_cols, (str, tuple)) or not pd.api.types.is_list_like(drop_cols):
             drop_set = {drop_cols}
         else:
             drop_set = set(drop_cols)
@@ -929,7 +929,7 @@ class LazyDropColumns(LazyOp):
         if self.columns is not None and self.index is None and self.labels is None:
             cols = (
                 [self.columns]
-                if isinstance(self.columns, str) or not pd.api.types.is_list_like(self.columns)
+                if isinstance(self.columns, (str, tuple)) or not pd.api.types.is_list_like(self.columns)
                 else list(self.columns)
             )
             return f"Drop columns: {', '.join(map(str, cols))}"
