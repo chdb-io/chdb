@@ -302,7 +302,8 @@ def query(sql, output_format="CSV", path="", udf_path="", params=None, options=N
                 parts.append(f"{key}")
             else:
                 parts.append(f"{key}={value}")
-        conn_str = f"{conn_str}?{'&'.join(parts)}"
+        sep = "&" if "?" in conn_str else "?"
+        conn_str = f"{conn_str}{sep}{'&'.join(parts)}"
 
     lower_output_format = output_format.lower()
     result_func = _process_result_format_funs.get(lower_output_format, lambda x: x)
