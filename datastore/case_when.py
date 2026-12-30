@@ -150,6 +150,11 @@ class CaseWhenExpr(Expression):
         """
         from .column_expr import ColumnExpr
 
+        if isinstance(value, (np.number, np.bool_)) and not isinstance(
+            value, np.timedelta64
+        ):
+            value = value.item()
+
         if value is None:
             return "NULL"
         elif isinstance(value, bool):
@@ -164,8 +169,6 @@ class CaseWhenExpr(Expression):
             if widen_int and isinstance(value, int):
                 return f"toInt64({value})"
             return str(value)
-        elif isinstance(value, np.integer) and widen_int:
-            return f"toInt64({int(value)})"
         elif isinstance(value, Expression):
             return value.to_sql(quote_char='"')
         elif isinstance(value, ColumnExpr):
