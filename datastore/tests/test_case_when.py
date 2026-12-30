@@ -817,3 +817,43 @@ class TestCaseWhenIntegerLiteralDtype(unittest.TestCase):
             f=store.when(col("v").sum() > 0, 2**63).otherwise(2**63 + 1)
         ).to_pandas()["f"]
         self.assertTrue((got > 0).all())
+
+
+class TestCaseWhenNumpyScalarSql(unittest.TestCase):
+    """NumPy scalar literals in CaseWhenExpr._value_to_sql() are not quoted as strings."""
+
+    def test_value_to_sql_numpy_scalars(self):
+        df = pd.DataFrame({"v": [1, 2, 3]})
+        store = ds.DataStore(df)
+        expr = store.when(store["v"] > 0, 1).otherwise(0)
+
+        self.assertEqual(expr._value_to_sql(np.int64(42), widen_int=False), "42")
+        self.assertEqual(expr._value_to_sql(np.int64(42), widen_int=True), "toInt64(42)")
+        self.assertEqual(expr._value_to_sql(np.float32(1.5)), "1.5")
+        self.assertEqual(expr._value_to_sql(np.float32("nan")), "NULL")
+        self.assertEqual(expr._value_to_sql(np.bool_(True)), "TRUE")
+        self.assertEqual(expr._value_to_sql(np.bool_(False)), "FALSE")
+        # Baseline Python values remain unchanged
+        self.assertEqual(expr._value_to_sql(None), "NULL")
+        self.assertEqual(expr._value_to_sql(""), "''")
+
+    def test_mixed_numpy_int_and_float_to_sql(self):
+        df = pd.DataFrame({"v": [1, 2, 3]})
+        store = ds.DataStore(df)
+        expr = store.when(store["v"] > 1, np.int64(10)).otherwise(np.float64(0.5))
+        sql = expr.to_sql()
+        self.assertIn("THEN 10", sql)
+        self.assertIn("ELSE 0.5", sql)
+        self.assertNotIn("'10'", sql)
+        self.assertNotIn("'0.5'", sql)
+
+    def test_numpy_scalar_execution_in_chdb(self):
+        df = pd.DataFrame({"v": [1, 2, 3]})
+        store = ds.DataStore(df)
+        got = store.assign(
+            num=store.when(store["v"] > 1, np.int64(10)).otherwise(np.float64(0.5)),
+            flag=store.when(store["v"] > 1, np.bool_(True)).otherwise(np.bool_(False)),
+        ).to_pandas()
+        self.assertEqual(got["num"].tolist(), [0.5, 10.0, 10.0])
+        self.assertEqual(got["flag"].tolist(), [False, True, True])
+
