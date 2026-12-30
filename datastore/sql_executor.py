@@ -168,7 +168,8 @@ class WhereMaskCaseExpr(Expression):
 
         # String value
         if isinstance(other, str):
-            base_val = f"'{other}'"
+            escaped = other.replace("\\", "\\\\").replace("'", "''")
+            base_val = f"'{escaped}'"
             if use_variant:
                 return f"{base_val}::{self._get_variant_type(other)}"
             return base_val
@@ -2709,7 +2710,9 @@ class SQLExecutionEngine:
         """Append the timezone and the DataStore's format settings as SETTINGS."""
         settings = {"session_timezone": "UTC", **self.ds._format_settings}
         settings_sql = ", ".join(
-            f"{key}='{value}'" if isinstance(value, str) else f"{key}={value}"
+            f"{key}='{value.replace(chr(92), chr(92) * 2).replace(chr(39), chr(39) * 2)}'"
+            if isinstance(value, str)
+            else f"{key}={value}"
             for key, value in settings.items()
         )
         return f"{sql} SETTINGS {settings_sql}"

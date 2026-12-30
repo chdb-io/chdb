@@ -2961,7 +2961,8 @@ class LazyWhere(LazyOp):
 
         # Format other value
         if isinstance(self.other, str):
-            other_sql = f"'{self.other}'"
+            escaped = self.other.replace("\\", "\\\\").replace("'", "''")
+            other_sql = f"'{escaped}'"
         elif self.other is None or (
             isinstance(self.other, float) and pd.isna(self.other)
         ):

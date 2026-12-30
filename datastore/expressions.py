@@ -867,8 +867,8 @@ class Literal(Expression):
         elif isinstance(value, (int, float)):
             sql = str(value)
         elif isinstance(value, str):
-            # Escape single quotes
-            escaped = value.replace("'", "''")
+            # Escape backslashes before single quotes in ClickHouse literals
+            escaped = value.replace("\\", "\\\\").replace("'", "''")
             sql = f"'{escaped}'"
         else:
             # Handle special types
@@ -1389,7 +1389,8 @@ class DateTimeMethodExpr(Expression):
 
         if self.method_name == "strftime" and self.args:
             fmt = self._convert_strftime_format(self.args[0])
-            result = f"{ch_func}({source_sql}, '{fmt}')"
+            escaped_fmt = fmt.replace("\\", "\\\\").replace("'", "''")
+            result = f"{ch_func}({source_sql}, '{escaped_fmt}')"
         elif self.method_name == "floor_dt":
             result = self._build_floor_sql(source_sql)
         elif self.method_name == "ceil_dt":

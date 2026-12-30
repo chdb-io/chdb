@@ -155,8 +155,8 @@ class CaseWhenExpr(Expression):
         elif isinstance(value, bool):
             return "TRUE" if value else "FALSE"
         elif isinstance(value, str):
-            # Escape single quotes
-            escaped = value.replace("'", "''")
+            # Escape backslashes before single quotes in ClickHouse literals
+            escaped = value.replace("\\", "\\\\").replace("'", "''")
             return f"'{escaped}'"
         elif isinstance(value, (int, float)):
             if pd.isna(value):

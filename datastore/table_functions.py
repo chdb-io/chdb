@@ -119,7 +119,8 @@ class TableFunction(ABC):
         settings_parts = []
         for key, value in self.settings.items():
             if isinstance(value, str):
-                settings_parts.append(f"{key}='{value}'")
+                escaped = value.replace("\\", "\\\\").replace("'", "''")
+                settings_parts.append(f"{key}='{escaped}'")
             else:
                 settings_parts.append(f"{key}={value}")
 
