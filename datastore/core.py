@@ -2062,7 +2062,11 @@ class DataStore(PandasCompatMixin):
         if self._format_settings:
             parts = []
             for k, v in self._format_settings.items():
-                parts.append(f"{k}='{v}'" if isinstance(v, str) else f"{k}={v}")
+                if isinstance(v, str):
+                    escaped = v.replace("\\", "\\\\").replace("'", "''")
+                    parts.append(f"{k}='{escaped}'")
+                else:
+                    parts.append(f"{k}={v}")
             sql += " SETTINGS " + ", ".join(parts)
 
         result = self._executor.execute(sql)
@@ -2381,7 +2385,8 @@ class DataStore(PandasCompatMixin):
                 settings_parts = []
                 for key, value in self._format_settings.items():
                     if isinstance(value, str):
-                        settings_parts.append(f"{key}='{value}'")
+                        escaped = value.replace("\\", "\\\\").replace("'", "''")
+                        settings_parts.append(f"{key}='{escaped}'")
                     else:
                         settings_parts.append(f"{key}={value}")
                 sql = f"{sql} SETTINGS {', '.join(settings_parts)}"
@@ -2454,7 +2459,8 @@ class DataStore(PandasCompatMixin):
                     settings_parts = []
                     for key, value in self._format_settings.items():
                         if isinstance(value, str):
-                            settings_parts.append(f"{key}='{value}'")
+                            escaped = value.replace("\\", "\\\\").replace("'", "''")
+                            settings_parts.append(f"{key}='{escaped}'")
                         else:
                             settings_parts.append(f"{key}={value}")
                     load_sql = f"{load_sql} SETTINGS {', '.join(settings_parts)}"
@@ -2525,7 +2531,8 @@ class DataStore(PandasCompatMixin):
                     settings_parts = []
                     for key, value in self._format_settings.items():
                         if isinstance(value, str):
-                            settings_parts.append(f"{key}='{value}'")
+                            escaped = value.replace("\\", "\\\\").replace("'", "''")
+                            settings_parts.append(f"{key}='{escaped}'")
                         else:
                             settings_parts.append(f"{key}={value}")
                     load_sql = f"{load_sql} SETTINGS {', '.join(settings_parts)}"
@@ -3882,7 +3889,8 @@ class DataStore(PandasCompatMixin):
                 settings_parts = []
                 for key, value in self._format_settings.items():
                     if isinstance(value, str):
-                        settings_parts.append(f"{key}='{value}'")
+                        escaped = value.replace("\\", "\\\\").replace("'", "''")
+                        settings_parts.append(f"{key}='{escaped}'")
                     else:
                         settings_parts.append(f"{key}={value}")
                 if settings_parts:
@@ -4586,7 +4594,8 @@ class DataStore(PandasCompatMixin):
             settings_parts = []
             for key, value in self._format_settings.items():
                 if isinstance(value, str):
-                    settings_parts.append(f"{key}='{value}'")
+                    escaped = value.replace("\\", "\\\\").replace("'", "''")
+                    settings_parts.append(f"{key}='{escaped}'")
                 else:
                     settings_parts.append(f"{key}={value}")
             sql = f"{sql} SETTINGS {', '.join(settings_parts)}"
@@ -10047,7 +10056,8 @@ class DataStore(PandasCompatMixin):
             settings_parts = []
             for key, value in self._format_settings.items():
                 if isinstance(value, str):
-                    settings_parts.append(f"{key}='{value}'")
+                    escaped = value.replace("\\", "\\\\").replace("'", "''")
+                    settings_parts.append(f"{key}='{escaped}'")
                 else:
                     settings_parts.append(f"{key}={value}")
             parts.append(f"SETTINGS {', '.join(settings_parts)}")
@@ -10072,7 +10082,7 @@ class DataStore(PandasCompatMixin):
         if isinstance(value, bool):
             return "1" if value else "0"
         if isinstance(value, str):
-            escaped = value.replace("'", "''")
+            escaped = value.replace("\\", "\\\\").replace("'", "''")
             return f"\'{escaped}\'"
         if isinstance(value, datetime):
             return f"\'{value.strftime('%Y-%m-%d %H:%M:%S')}\'"
@@ -10145,7 +10155,7 @@ class DataStore(PandasCompatMixin):
             elif isinstance(value, bool):
                 value_sql = "1" if value else "0"
             elif isinstance(value, str):
-                escaped = value.replace("'", "''")
+                escaped = value.replace("\\", "\\\\").replace("'", "''")
                 value_sql = f"'{escaped}'"
             elif isinstance(value, Expression):
                 value_sql = value.to_sql(quote_char=quote_char)

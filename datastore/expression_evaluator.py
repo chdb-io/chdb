@@ -897,7 +897,8 @@ class ExpressionEvaluator:
             from .expressions import DateTimeMethodExpr
 
             fmt = DateTimeMethodExpr._convert_strftime_format(expr.args[0])
-            sql_expr = f"{ch_func}(parseDateTimeBestEffort(toString({source_sql})), '{fmt}')"
+            escaped_fmt = fmt.replace('\\', '\\\\').replace("'", "''")
+            sql_expr = f"{ch_func}(parseDateTimeBestEffort(toString({source_sql})), '{escaped_fmt}')"
         elif expr.method_name == 'day_name':
             # dateName('weekday', date) returns 'Monday', 'Tuesday', etc.
             sql_expr = f"{ch_func}('weekday', parseDateTimeBestEffort(toString({source_sql})))"
