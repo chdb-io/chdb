@@ -30,17 +30,16 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "chdb-core>=26.11.1",
-    # chdb-core's abi3 wheels install on any newer Python, but the module loads on
-    # Python 3.15 only from 26.12.0. Without this an install that has 26.11.1 keeps it.
-    "chdb-core>=26.12.0; python_version >= '3.15'",
+    # Up to 26.11 every engine stop leaked the engine's shared state (about 0.5 MB on 32 CPUs).
+    # pip leaves a satisfied dependency alone, so a lower floor would keep such an engine installed.
+    "chdb-core>=26.12.0",
     "pandas>=2.1.0",
     "pyarrow>=13.0.0"
 ]
 
 [project.optional-dependencies]
 adbc = [
-    "chdb-core>=26.11.1",
+    "chdb-core>=26.12.0",
     "adbc-driver-manager>=1.11.0; python_version >= '3.10'",
 ]
 dev = ["pytest", "pytest-cov"]
